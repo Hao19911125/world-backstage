@@ -227,6 +227,90 @@ function extractExplicitCalendarDate(text = '') {
     return latest;
 }
 
+// 季节只在“YYYY年X季”这种没有月日的写法里使用，映射到该季的第一天。
+const SEASON_ANCHOR = { 春: [3, 1], 夏: [6, 1], 秋: [9, 1], 冬: [12, 1] };
+// 超过这个跨度基本可以断定是解析错误（例如把编号、门牌号当成年份），宁可不动。
+const MAX_NARRATIVE_JUMP_DAYS = 120 * 365;
+
+/**
+ * 收集正文里“明确写出来”的日历日期候选。
+ * 在 extractExplicitCalendarDate 只认年月日的基础上，补上世界背面文案常用的
+ * “2042年春”“2042年”两种写法——跨年剧情跳跃往往只给到这个精度。
+ * 只解析日期，不解析钟点；钟点交给 extractNarrativeTimeAnchor。
+ */
+export function extractNarrativeCalendarDates(text = '') {
+    const source = asString(text, '', 60000);
+    if (!source.trim()) return [];
+
+    const found = [];
+    const occupied = [];
+    // 先匹配精度高的写法并占位，避免“2042年3月1日”里的“2042年”被裸年份规则重复收走。
+    const claim = (start, end) => {
+        if (occupied.some(([a, b]) => start < b && end > a)) return false;
+        occupied.push([start, end]);
+        return true;
+    };
+
+    const push = (match, year, month, day, precision) => {
+        if (year < 1 || year > 9999 || month < 1 || month > 12) return;
+        if (day < 1 || day > daysInCalendarMonth(year, month)) return;
+        const index = Number(match.index ?? 0);
+        if (!claim(index, index + match[0].length)) return;
+        found.push({ year, month, day, precision, index, excerpt: match[0].trim() });
+    };
+
+    for (const match of source.matchAll(/(\d{1,4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g)) {
+        push(match, Number(match[1]), Number(match[2]), Number(match[3]), 'date');
+    }
+    for (const match of source.matchAll(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/g)) {
+        push(match, Number(match[1]), Number(match[2]), Number(match[3]), 'date');
+    }
+    for (const match of source.matchAll(/(\d{1,4})\s*年\s*([春夏秋冬])/g)) {
+        const [month, day] = SEASON_ANCHOR[match[2]];
+        push(match, Number(match[1]), month, day, 'season');
+    }
+    // 裸年份要求四位，否则“第3年”“5年后”之类会被误当成公元纪年。
+    for (const match of source.matchAll(/(\d{4})\s*年/g)) {
+        push(match, Number(match[1]), 1, 1, 'year');
+    }
+
+    return found.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * 在世界钟已经锚定、但模型没有给出 clock_anchor 时，从正文里兜底找一个“更晚的绝对日期”。
+ * 只接受严格晚于当前世界钟的日期，因此永远不会把时钟往回拨。
+ * 返回值刻意做成和模型 clock_anchor 同形，交给既有的重新校准路径处理。
+ */
+export function pickNarrativeClockJump(baseState, { narrativeText = '', worldCopy = '' } = {}) {
+    const current = formatWorldCalendar(baseState);
+    const currentDate = { year: current.year, month: current.month, day: current.dayOfMonth };
+
+    // 聊天正文比推演文案更可信：文案是模型转述，正文是原始事实。
+    for (const [source, text] of [['chat', narrativeText], ['world', worldCopy]]) {
+        let best = null;
+        for (const candidate of extractNarrativeCalendarDates(text)) {
+            const dayDelta = calendarDayDifference(currentDate, candidate);
+            if (dayDelta <= 0 || dayDelta > MAX_NARRATIVE_JUMP_DAYS) continue;
+            if (!best || dayDelta > best.dayDelta || (dayDelta === best.dayDelta && candidate.index > best.index)) {
+                best = { ...candidate, dayDelta };
+            }
+        }
+        if (best) {
+            return {
+                year: best.year,
+                month: best.month,
+                day: best.day,
+                // 三种写法都只给到日期、不含钟点，因此统一是 date 精度。
+                precision: 'date',
+                excerpt: best.excerpt,
+                source,
+                dayDelta: best.dayDelta,
+            };
+        }
+    }
+    return null;
+}
 
 /**
  * 从一条正文中读取“作者明确写出来”的时间锚点。
@@ -1224,6 +1308,7 @@ export function applySimulationResult(baseState, rawPayload, {
     timePolicy = 'open',
     narrativeText = '',
     backgroundNpcBudget = LIMITS.people,
+    autoNarrativeClockSync = true,
 } = {}) {
     const payload = normalizeSimulationResult(rawPayload);
     const baseClockAnchored = Boolean(baseState?.clock?.anchored);
@@ -1251,6 +1336,35 @@ export function applySimulationResult(baseState, rawPayload, {
             : 'high';
         anchor.sourceExcerpt = anchor.sourceExcerpt || narrativeCalendar.excerpt;
         anchor.reason = anchor.reason || '从正文中的明确年月日建立主世界历法锚点';
+    }
+
+    // 时钟已锚定、但模型没有主动申报 calibrate 时的兜底。
+    // 模型常把“九年过去……主世界历2042年春”写进正文或世界文案，却仍然返回
+    // elapsed_minutes: 0，导致剧情已经跳年、顶栏世界历还停在旧日期。
+    // 这里只在正文出现“严格晚于当前世界钟”的明确日期时补一个 calibrate 锚点，
+    // 后续完全走既有的重新校准逻辑，不另开一条时间推进通路。
+    const narrativeJump = (
+        autoNarrativeClockSync
+        && baseClockAnchored
+        && timePolicy === 'world'
+        && !(anchor?.hasDate && anchor?.mode === 'calibrate' && anchor?.confidence === 'high')
+    )
+        ? pickNarrativeClockJump(baseState, {
+            narrativeText,
+            worldCopy: [payload.world?.title, payload.world?.detail].filter(Boolean).join('\n'),
+        })
+        : null;
+    if (narrativeJump) {
+        anchor.mode = 'calibrate';
+        anchor.year = narrativeJump.year;
+        anchor.month = narrativeJump.month;
+        anchor.day = narrativeJump.day;
+        anchor.hasDate = true;
+        anchor.hasTime = false;
+        anchor.precision = narrativeJump.precision;
+        anchor.confidence = 'high';
+        anchor.sourceExcerpt = narrativeJump.excerpt;
+        anchor.reason = `正文出现更晚的绝对日期，自动校准主世界时钟：${narrativeJump.excerpt}`;
     }
 
     const anchorHasDate = Boolean(anchor?.hasDate);
@@ -1282,6 +1396,11 @@ export function applySimulationResult(baseState, rawPayload, {
             narrativeText,
             timePolicy,
         );
+    }
+    if (narrativeJump && payload.elapsedMinutes > MINUTES_PER_DAY) {
+        // 日期已由正文兜底跳过，模型的 elapsed_minutes 只允许再推进当天之内的时间，
+        // 否则“九年过去”会被日期跳转和耗时估算各算一遍。
+        payload.elapsedMinutes = MINUTES_PER_DAY;
     }
     if (!explicitTimeEvidence && timePolicy !== 'open') {
         for (const update of payload.eventsUpdate) {

@@ -889,6 +889,18 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                 </div>
                 <p>世界钟模式会先从故事上下文建立时间锚点，之后只根据正文实际发生的事件估算经过时长；正文时间栏跟随世界钟校准，而不是反过来每轮覆盖它。</p>
             </div>
+
+            <div class="wb-setting-toggle">
+                <div><strong>自动跟随正文日期</strong><span>仅世界钟模式生效；正文出现更晚的明确日期时自动对表，不会回拨</span></div>
+                <label class="wb-switch">
+                    <input type="checkbox" data-wb-setting="autoNarrativeClockSync"
+                        ${settings.autoNarrativeClockSync !== false ? 'checked' : ''}>
+                    <i></i>
+                </label>
+            </div>
+            <div class="wb-setting-block">
+                <p>模型有时会把“九年过去……2042年春”写进正文，却仍然返回经过 0 分钟，导致世界历停在旧日期。开启后插件会自己解析 <code>2042年3月1日</code> / <code>2042年春</code> / <code>2042年</code> 三种写法并跳转世界钟；解析不到就保持不动。</p>
+            </div>
                         </div>
                     </details>
 

@@ -67,6 +67,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     uiScale: 'comfortable',
     contextTurns: 5,
     timePolicy: 'world',
+    autoNarrativeClockSync: true,
     apiMode: 'tavern',
     customApiUrl: '',
     customApiKey: '',
@@ -363,10 +364,11 @@ function getSettings() {
     if (previousSettingsVersion < 15) {
         settings.timePolicy = 'world';
     }
-    settings.settingsVersion = 17;
+    settings.settingsVersion = 18;
     if (!['world', 'explicit', 'cautious', 'open'].includes(settings.timePolicy)) {
         settings.timePolicy = 'world';
     }
+    settings.autoNarrativeClockSync = settings.autoNarrativeClockSync !== false;
     if (!['tavern', 'custom'].includes(settings.apiMode)) settings.apiMode = 'tavern';
     settings.customApiUrl = String(settings.customApiUrl || '').trim().slice(0, 500);
     settings.customApiKey = String(settings.customApiKey || '').trim().slice(0, 1000);
@@ -1592,6 +1594,7 @@ async function runSimulationForMessage(messageId, {
             timePolicy: settings.timePolicy,
             narrativeText: newAssistantTexts.join('\n'),
             backgroundNpcBudget: settings.backgroundNpcBudget,
+            autoNarrativeClockSync: settings.autoNarrativeClockSync,
         });
         resultState = recordDeliveryOffers(resultState, offeredEventIds, {
             messageId,
