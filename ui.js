@@ -6,12 +6,14 @@ import {
     isActiveEvent,
     isTerminalEvent,
 } from './core.js';
+import { filterWorldbookEntries } from './worldbook.js';
 
 const VIEWS = [
     { id: 'now', label: '此刻', eyebrow: 'NOW' },
     { id: 'people', label: '人物', eyebrow: 'PEOPLE' },
     { id: 'currents', label: '暗流', eyebrow: 'CURRENTS' },
     { id: 'echoes', label: '回声', eyebrow: 'ECHOES' },
+    { id: 'opinion', label: '舆情', eyebrow: 'PUBLIC' },
     { id: 'memory', label: '记忆', eyebrow: 'MEMORY' },
     { id: 'archive', label: '纪事', eyebrow: 'ARCHIVE' },
 ];
@@ -252,7 +254,7 @@ export function renderPersonCard(person, observerMode, worldMinute, openFolds = 
                     <button class="wb-card-action-button is-primary" type="button"
                         data-wb-action="select-person" data-person-id="${escapeAttr(person.id)}">查看人物详情</button>
                     <button class="wb-card-action-button is-edit" type="button" data-wb-action="open-person-editor"
-                        data-person-id="${escapeAttr(person.id)}">编辑</button>
+                        data-person-id="${escapeAttr(person.id)}" data-person-name="${escapeAttr(person.name)}">编辑</button>
                 </div>
             </div>
         </details>
@@ -477,7 +479,7 @@ function syncPhaseLabel(phase) {
 
 function renderSyncStrip(syncStatus) {
     const status = syncStatus || {};
-    const connection = status.connection || {};
+    const connection = status.lastConnection || status.connection || {};
     const memoryPhase = status.memory?.phase;
     const memoryTakesFocus = ['running', 'error'].includes(memoryPhase);
     const phase = memoryTakesFocus ? memoryPhase : (status.phase || 'idle');
@@ -504,15 +506,13 @@ function renderSyncStrip(syncStatus) {
         : '';
     const summaryHtml = summary ? `
         <details class="wb-sync-summary">
-            <summary>本次变化与用量</summary>
+            <summary>本次变化</summary>
             <div>
                 <span>世界时间</span><strong>${summary.elapsedMinutes > 0 ? `+${escapeHtml(formatDuration(summary.elapsedMinutes))}` : '未推进'}</strong>
                 <span>人物变化</span><strong>${summary.peopleChanged || 0} 人 ${changedNames}</strong>
                 <span>事件变化</span><strong>新增 ${summary.eventsAdded || 0} · 更新 ${summary.eventsUpdated || 0} ${eventNames}</strong>
                 <span>记忆变化</span><strong>新增 ${summary.memoryAdded || 0} · 更新 ${summary.memoryUpdated || 0}</strong>
-                <span>推演上下文</span><strong>约 ${summary.promptTokens || 0} token · ${summary.promptCharacters || 0} 字符</strong>
-                <span>模型输出</span><strong>约 ${summary.outputTokens || 0} / ${summary.outputBudget || 0} token · ${summary.attempts || 1} 次请求</strong>
-                <span>正文注入</span><strong>${summary.injectionCharacters || 0} 字符 · ${summary.injectionEvents || 0} 个事件${summary.omittedInjectionLines ? ` · 压缩 ${summary.omittedInjectionLines} 行` : ''}</strong>
+                <span>正文显露</span><strong>${summary.injectionEvents || 0} 个事件</strong>
             </div>
         </details>
     ` : '';
@@ -530,7 +530,7 @@ function renderSyncStrip(syncStatus) {
     `;
 }
 
-function renderSettings(state, settings, syncStatus, openGroups = new Set(), openSubgroups = new Set(), apiDraft = null, tagFilterRules = null) {
+function renderSettings(state, settings, syncStatus, openGroups = new Set(), openSubgroups = new Set(), apiDraft = null, tagFilterRules = null, tagCandidates = [], worldbookUi = {}) {
     const clock = formatWorldCalendar(state);
     const clockLabel = worldClockLabel(state, clock);
     const connection = syncStatus?.connection || {};
@@ -546,6 +546,18 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
     const latestRecovery = recovery.latest || null;
     const worldbookBooks = Array.isArray(worldbook.books) ? worldbook.books : [];
     const worldbookEntries = Array.isArray(worldbook.entries) ? worldbook.entries : [];
+    const worldbookQuery = String(worldbookUi.query || '').slice(0, 120);
+    const worldbookOnlyPeople = Boolean(worldbookUi.onlyPeople);
+    const worldbookOnlyEnabled = Boolean(worldbookUi.onlyEnabled);
+    const worldbookSelectedIds = worldbookUi.selectedIds instanceof Set
+        ? worldbookUi.selectedIds
+        : new Set(Array.isArray(worldbookUi.selectedIds) ? worldbookUi.selectedIds.map(String) : []);
+    const filteredWorldbookEntries = filterWorldbookEntries(worldbookEntries, {
+        query: worldbookQuery,
+        onlyPeople: worldbookOnlyPeople,
+        onlyEnabled: worldbookOnlyEnabled,
+    });
+    const worldbookSelectedCount = worldbookSelectedIds.size;
     const rules = Array.isArray(tagFilterRules)
         ? tagFilterRules
         : (settings.tagFilterRules || []);
@@ -555,6 +567,61 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
         customApiCredential: apiDraft?.customApiCredential ?? '',
         customApiModel: apiDraft?.customApiModel ?? settings.customApiModel,
         customApiTransport: apiDraft?.customApiTransport ?? settings.customApiTransport,
+        profileName: apiDraft?.profileName ?? '',
+        profileId: apiDraft?.profileId ?? '',
+    };
+    const apiProfiles = Array.isArray(settings.apiProfiles) ? settings.apiProfiles : [];
+    const apiModuleRoutes = settings.apiModuleRoutes && typeof settings.apiModuleRoutes === 'object'
+        ? settings.apiModuleRoutes
+        : {};
+    const routeOptions = (current = 'default') => [
+        `<option value="default" ${current === 'default' ? 'selected' : ''}>跟随世界背面默认连接</option>`,
+        `<option value="tavern" ${current === 'tavern' ? 'selected' : ''}>跟随当前酒馆</option>`,
+        ...apiProfiles.map(profile => {
+            const value = `profile:${profile.id}`;
+            return `<option value="${escapeAttr(value)}" ${current === value ? 'selected' : ''}>${escapeHtml(profile.name)} · ${escapeHtml(profile.model || '未选模型')}</option>`;
+        }),
+    ].join('');
+    const settingExplanation = (setting, value) => {
+        const key = String(value);
+        const maps = {
+            apiMode: {
+                tavern: '跟着酒馆当前连接走就好啦～主聊天换模型，这边也会一起跟着变 (｡•̀ᴗ-)✧',
+                custom: '世界背面自己走独立接口～不会碰主聊天连接。',
+            },
+            theme: {
+                auto: '让界面跟着世界昼夜自己换衣服～',
+                day: '固定日间配色，亮堂堂的 (◕ᴗ◕✿)',
+                night: '固定夜间配色，适合深夜偷偷看世界（盯）',
+            },
+            uiScale: {
+                compact: '信息挤紧一点～适合想一眼多看几样东西的时候。',
+                comfortable: '默认推荐～不挤也不空，看着刚刚好。',
+                large: '字再大一点～手机端和长时间盯后台会轻松些。',
+            },
+            deliveryDensity: {
+                restrained: '后台照常生活，只是少来抢镜头～',
+                balanced: '重要结果会自然靠近镜头～该出现的时候再出现。',
+                active: '会更积极找机会露个脸，世界存在感更强一点 ( •̀ ω •́ )✧',
+            },
+            autoSimulationMode: {
+
+                light: '轻轻维护必要变化～安静一点，也更省调用。',
+                balanced: '默认推荐～人物和事件都会正常过自己的日子。',
+                deep: '会更认真照看镜头外的人和因果～复杂剧情更适合这个。',
+            },
+            timePolicy: {
+                world: '世界钟负责盯住连续时间～正文给出可靠时间时会自己跟上。',
+                explicit: '只有明确算得出来的时间才会推进～最谨慎。',
+                cautious: '允许稍微估一点，但会很克制～',
+                open: '旅行、等待、工作这类长耗时也可以自然往前走～',
+            },
+            publicOpinionRevealMode: {
+                observe: '安心吃瓜就好啦～新闻和论坛只待在舆情页 (˘▾˘)',
+                relevant: '真的和当前镜头沾边时，才让它自然露个脸～不会硬插播。',
+            },
+        };
+        return maps[setting]?.[key] || '';
     };
     const historyPercent = memory.total > 0
         ? Math.min(100, Math.round((Number(memory.processed) || 0) / memory.total * 100))
@@ -587,9 +654,7 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
             <details class="wb-settings-group" data-settings-group="connection" ${groupOpen('connection')}>
                 <summary><span>连接</span><small>API 与模型</small></summary>
                 <div class="wb-settings-group-body wb-settings-subgroup-stack">
-                    <details class="wb-settings-subgroup" data-settings-subgroup="connection-main" ${subgroupOpen('connection-main')}>
-                        <summary><span>连接方式</span><small>当前 API、模型与运行方式</small></summary>
-                        <div class="wb-settings-subgroup-body">
+                    <div class="wb-settings-flat-section">
             <div class="wb-connection-card is-${escapeAttr(phase)}">
                 <div>
                     <span>世界推演连接</span>
@@ -603,8 +668,8 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                 </dl>
                 ${syncStatus?.error ? `<p>${escapeHtml(syncStatus.error)}</p>` : ''}
                 <small>${settings.apiMode === 'custom'
-                    ? '独立接口仍使用自己的模型与 Key。世界背面使用内置兼容 system 与任务专用 system；人物即时观测保持独立 POV。'
-                    : '当前跟随酒馆主 API。世界背面使用内置兼容 system 与任务专用 system；人物即时观测保持独立 POV。'}</small>
+                    ? '世界背面走自己的接口～主聊天那边不会被打扰。'
+                    : '跟着酒馆当前连接走就好啦～'}</small>
             </div>
 
             <div class="wb-setting-block">
@@ -613,17 +678,16 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     ${settingButton('apiMode', settings.apiMode, 'tavern', '跟随酒馆')}
                     ${settingButton('apiMode', settings.apiMode, 'custom', '独立接口')}
                 </div>
-                <p>独立接口只用于世界推演、历史建档和人物观测，不会改变主聊天连接。</p>
+                <p class="wb-setting-explanation">${escapeHtml(settingExplanation('apiMode', settings.apiMode))}</p>
             </div>
-                        </div>
-                    </details>
-            ${settings.apiMode === 'custom' ? `
+                    </div>
                     <details class="wb-settings-subgroup" data-settings-subgroup="connection-custom" ${subgroupOpen('connection-custom')}>
                         <summary><span>独立接口配置</span><small>地址、Key、模型与连接方式</small></summary>
                         <div class="wb-settings-subgroup-body">
                 <form class="wb-api-form" data-wb-form="api" autocomplete="off">
+                    <input type="hidden" name="profileId" value="${escapeAttr(apiValues.profileId)}">
                     <div class="wb-api-draft-heading">
-                        <span>${hasSavedApiKey ? '已保存独立接口；旧 Key 不会再次显示。' : '尚未保存独立接口。'}</span>
+                        <span>${apiValues.profileId ? '正在编辑已保存方案～Key 留空就继续沿用原来的。' : (hasSavedApiKey ? '已保存默认独立接口；旧 Key 不会再次显示。' : '这里可以临时配接口，也可以存成方案给不同模块复用～')}</span>
                         <button type="button" data-wb-action="reset-api-draft">清空重填</button>
                     </div>
                     <label>接口地址
@@ -667,10 +731,17 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                             </option>
                         </select>
                     </label>
+                    <label>方案名称（可选）
+                        <input name="profileName" maxlength="80"
+                            value="${escapeAttr(apiValues.profileName)}"
+                            autocomplete="off" placeholder="例如：主力 Pro / 公益站 Flash">
+                    </label>
+                    <p>只是临时试接口的话不用管这里～想以后直接复用，就填个名字再点「保存为方案」。</p>
                     <div class="wb-api-actions">
-                        <button type="submit">保存独立接口</button>
-                        <button type="button" data-wb-action="test-api">测试连接</button>
-                        <button type="button" data-wb-action="pull-api-models"
+                        <button class="wb-api-action is-primary" type="submit">保存默认独立接口</button>
+                        <button class="wb-api-action is-accent" type="button" data-wb-action="save-api-profile-from-form">${apiValues.profileId ? '保存方案修改' : '保存为方案'}</button>
+                        <button class="wb-api-action" type="button" data-wb-action="test-api">测试连接</button>
+                        <button class="wb-api-action" type="button" data-wb-action="pull-api-models"
                             ${modelPull.phase === 'running' ? 'disabled' : ''}>
                             ${modelPull.phase === 'running' ? '正在拉取…' : '拉取模型列表'}
                         </button>
@@ -679,7 +750,52 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                 </form>
                         </div>
                     </details>
-            ` : ''}
+
+                    <details class="wb-settings-subgroup" data-settings-subgroup="connection-profiles" ${subgroupOpen('connection-profiles')}>
+                        <summary><span>已保存 API 方案</span><small>${apiProfiles.length ? `${apiProfiles.length} 个方案` : '还没有保存方案'}</small></summary>
+                        <div class="wb-settings-subgroup-body">
+                            ${apiProfiles.length ? `
+                                <div class="wb-api-profile-list">
+                                    ${apiProfiles.map(profile => `
+                                        <article class="wb-api-profile-card">
+                                            <div>
+                                                <strong>${escapeHtml(profile.name)}</strong>
+                                                <span>${escapeHtml(profile.model || '未选模型')} · ${escapeHtml(profile.transport === 'direct' ? '浏览器直连' : '酒馆转发')}</span>
+                                            </div>
+                                            <div class="wb-api-profile-actions">
+                                                <button class="wb-api-profile-chip is-accent" type="button" data-wb-action="edit-api-profile" data-profile-id="${escapeAttr(profile.id)}">编辑</button>
+                                                <button class="wb-api-profile-chip" type="button" data-wb-action="test-api-profile" data-profile-id="${escapeAttr(profile.id)}">测试</button>
+                                                <button class="wb-api-profile-chip" type="button" data-wb-action="pull-api-profile-models" data-profile-id="${escapeAttr(profile.id)}">模型</button>
+                                                <button class="wb-api-profile-chip" type="button" data-wb-action="duplicate-api-profile" data-profile-id="${escapeAttr(profile.id)}">复制</button>
+                                                <button class="wb-api-profile-chip is-danger" type="button" data-wb-action="delete-api-profile" data-profile-id="${escapeAttr(profile.id)}">删除</button>
+                                            </div>
+                                        </article>
+                                    `).join('')}
+                                </div>
+                            ` : '<p>常用接口可以从上面的独立接口表单一键保存～之后给不同模块分流时就不用重复填 URL 和 Key 啦 `(｡•̀ᴗ-)✧`</p>'}
+                        </div>
+                    </details>
+
+                    <details class="wb-settings-subgroup" data-settings-subgroup="connection-routing" ${subgroupOpen('connection-routing')}>
+                        <summary><span>模块 API 分流</span><small>默认都跟随世界背面默认连接</small></summary>
+                        <div class="wb-settings-subgroup-body">
+                            <p>需要单独跑模型的模块可以各走各的～不设置就继续跟随默认连接，普通用户完全不用管这里。</p>
+                            <div class="wb-api-route-grid">
+                                <label>世界推演
+                                    <select data-wb-api-route="simulation">${routeOptions(apiModuleRoutes.simulation || 'default')}</select>
+                                </label>
+                                <label>人物即时观测
+                                    <select data-wb-api-route="observation">${routeOptions(apiModuleRoutes.observation || 'default')}</select>
+                                </label>
+                                <label>长期记忆 / 历史整理
+                                    <select data-wb-api-route="history">${routeOptions(apiModuleRoutes.history || 'default')}</select>
+                                </label>
+                                <label>世界舆情
+                                    <select data-wb-api-route="opinion">${routeOptions(apiModuleRoutes.opinion || 'default')}</select>
+                                </label>
+                            </div>
+                        </div>
+                    </details>
 
                 </div>
             </details>
@@ -697,7 +813,7 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     ${themeButton('day', '日间')}
                     ${themeButton('night', '夜间')}
                 </div>
-                <p>自动模式跟随主世界昼夜，手动选择不会改动世界时间。</p>
+                <p class="wb-setting-explanation">${escapeHtml(settingExplanation('theme', settings.theme))}</p>
             </div>
 
             <div class="wb-setting-block">
@@ -707,7 +823,7 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     ${settingButton('uiScale', settings.uiScale, 'comfortable', '标准')}
                     ${settingButton('uiScale', settings.uiScale, 'large', '大字')}
                 </div>
-                <p>控制整个插件的阅读字号；下方“均衡”只控制剧情显露频率，与字体无关。</p>
+                <p class="wb-setting-explanation">${escapeHtml(settingExplanation('uiScale', settings.uiScale))}</p>
             </div>
                         </div>
                     </details>
@@ -722,7 +838,7 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     ${densityButton('balanced', '均衡')}
                     ${densityButton('active', '活跃')}
                 </div>
-                <p>只改变既成结果靠近镜头的密度，不会关闭后台世界。</p>
+                <p class="wb-setting-explanation">${escapeHtml(settingExplanation('deliveryDensity', settings.deliveryDensity))}</p>
             </div>
 
             <div class="wb-setting-block">
@@ -733,6 +849,24 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     <option value="open" ${settings.sceneTiming === 'open' ? 'selected' : ''}>开放：允许简短自然变化</option>
                 </select>
             </div>
+
+            <div class="wb-setting-toggle">
+                <div><strong>后台结果自然显露</strong><span>关掉也不会让世界失忆～只是不主动把后台结果递进正文；已成立世界事实始终用于保持连续性。</span></div>
+                <label class="wb-switch">
+                    <input type="checkbox" data-wb-setting="worldPromptInjection"
+                        ${settings.worldPromptInjection ? 'checked' : ''}>
+                    <i></i>
+                </label>
+            </div>
+
+            <div class="wb-setting-block">
+                <label>舆情是否靠近主线</label>
+                <div class="wb-option-row">
+                    ${settingButton('publicOpinionRevealMode', settings.publicOpinionRevealMode, 'observe', '仅观察')}
+                    ${settingButton('publicOpinionRevealMode', settings.publicOpinionRevealMode, 'relevant', '相关时显露')}
+                </div>
+                <p class="wb-setting-explanation">${escapeHtml(settingExplanation('publicOpinionRevealMode', settings.publicOpinionRevealMode))}</p>
+            </div>
                         </div>
                     </details>
 
@@ -740,24 +874,16 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
             </details>
 
             <details class="wb-settings-group" data-settings-group="simulation" ${groupOpen('simulation')}>
-                <summary><span>自动推演</span><small>频率、重试、NPC 与时间</small></summary>
+                <summary><span>世界运行</span><small>让镜头外的世界继续自己走～</small></summary>
                 <div class="wb-settings-group-body wb-settings-subgroup-stack">
                     <details class="wb-settings-subgroup" data-settings-subgroup="simulation-switches" ${subgroupOpen('simulation-switches')}>
-                        <summary><span>推演开关</span><small>启用状态与正文注入</small></summary>
+                        <summary><span>基础开关</span><small>要不要让后台继续转起来</small></summary>
                         <div class="wb-settings-subgroup-body">
             <div class="wb-setting-toggle">
-                <div><strong>启用世界推演</strong><span>关闭后不再生成或推进，但保留现有世界数据</span></div>
+                <div><strong>启用世界引擎</strong><span>关掉就先让后台歇一会儿～现有世界不会丢</span></div>
                 <label class="wb-switch">
                     <input type="checkbox" data-wb-setting="worldSimulationEnabled"
                         ${settings.worldSimulationEnabled ? 'checked' : ''}>
-                    <i></i>
-                </label>
-            </div>
-            <div class="wb-setting-toggle">
-                <div><strong>推演结果注入正文</strong><span>关闭后后台世界照常运行，只是不参与主对话生成</span></div>
-                <label class="wb-switch">
-                    <input type="checkbox" data-wb-setting="worldPromptInjection"
-                        ${settings.worldPromptInjection ? 'checked' : ''}>
                     <i></i>
                 </label>
             </div>
@@ -765,17 +891,16 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     </details>
 
                     <details class="wb-settings-subgroup" data-settings-subgroup="simulation-trigger" ${subgroupOpen('simulation-trigger')}>
-                        <summary><span>自动触发</span><small>模式与累计频率</small></summary>
+                        <summary><span>运行方式</span><small>世界背面要多勤快～</small></summary>
                         <div class="wb-settings-subgroup-body">
             <div class="wb-setting-block">
-                <label>自动推演方式</label>
-                <div class="wb-option-row wb-option-row-four">
-                    ${settingButton('autoSimulationMode', settings.autoSimulationMode, 'manual', '手动')}
+                <label>世界运转强度</label>
+                <div class="wb-option-row">
                     ${settingButton('autoSimulationMode', settings.autoSimulationMode, 'light', '轻量')}
                     ${settingButton('autoSimulationMode', settings.autoSimulationMode, 'balanced', '均衡')}
                     ${settingButton('autoSimulationMode', settings.autoSimulationMode, 'deep', '深入')}
                 </div>
-                <p>手动模式只标记待推演；其他档位会在 AI 回复后使用上方连接自动运行。</p>
+                <p class="wb-setting-explanation">${escapeHtml(settingExplanation('autoSimulationMode', settings.autoSimulationMode))}</p>
                 <label>自动触发频率</label>
                 <div class="wb-option-row wb-option-row-four">
                     ${settingButton('autoSimulationInterval', settings.autoSimulationInterval, 1, '每轮')}
@@ -789,7 +914,6 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                         data-wb-setting="autoSimulationInterval"
                         value="${escapeAttr(settings.autoSimulationInterval)}">
                 </label>
-                <p>设为 N 轮时会按顺序合并这 N 轮新正文进行一次推演，不会只处理最后一条。</p>
             </div>
                         </div>
                     </details>
@@ -811,7 +935,6 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                         data-wb-setting="autoRetryCount"
                         value="${escapeAttr(settings.autoRetryCount)}">
                 </label>
-                <p>重试会复用同一份推演前快照；只有取得合法结果后才写入状态，因此不会重复推进时间。</p>
                 <label>单次最大输出</label>
                 <div class="wb-option-row wb-option-row-four">
                     ${settingButton('maxOutputTokens', settings.maxOutputTokens, 0, '自动')}
@@ -825,7 +948,6 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                         data-wb-setting="maxOutputTokens"
                         value="${escapeAttr(settings.maxOutputTokens)}">
                 </label>
-                <p>遇到 JSON 截断或模型提示输出上限时可调高；设为 0 时按轻量、均衡、深入档位自动分配。</p>
                 <label class="wb-custom-instruction">
                     自定义推演要求
                     <textarea data-wb-setting="customSimulationInstruction" maxlength="1000" rows="3"
@@ -852,7 +974,6 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                         data-wb-setting="backgroundNpcBudget"
                         value="${escapeAttr(settings.backgroundNpcBudget)}">
                 </label>
-                <p>入镜人物始终正常更新；上限只约束镜头外 NPC。其余人物保持休眠，群体变化会优先合并成势力或地点事件。</p>
             </div>
 
             <div class="wb-setting-toggle">
@@ -871,12 +992,26 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                         <div class="wb-settings-subgroup-body">
             <div class="wb-setting-block">
                 <label>正文读取范围</label>
-                <div class="wb-option-row">
+                <div class="wb-option-row wb-option-row-four">
                     ${settingButton('contextTurns', settings.contextTurns, 1, '最近 1 轮')}
                     ${settingButton('contextTurns', settings.contextTurns, 3, '最近 3 轮')}
                     ${settingButton('contextTurns', settings.contextTurns, 5, '最近 5 轮')}
+                    <button type="button" data-wb-action="setting-button"
+                        data-setting="contextTurns" data-value="${escapeAttr(settings.customContextTurns || 8)}"
+                        class="${![1, 3, 5].includes(Number(settings.contextTurns)) ? 'is-active' : ''}">自定义</button>
                 </div>
-                <p>默认读取最近 5 轮；较早内容由阶段摘要与相关伏笔补足，不会重复推进时间。</p>
+                ${![1, 3, 5].includes(Number(settings.contextTurns)) ? `
+                    <label class="wb-number-setting wb-context-custom">
+                        读取最近几轮
+                        <input type="number" min="1" max="30" step="1"
+                            data-wb-setting="contextTurns" value="${escapeAttr(settings.contextTurns)}">
+                    </label>
+                ` : ''}
+                <p class="wb-setting-explanation">${escapeHtml(
+                    [1, 3, 5].includes(Number(settings.contextTurns))
+                        ? ({1: '只看最新一轮，最轻最省～适合当前信息已经很明确的剧情。', 3: '读最近 3 轮，连续性和消耗都比较轻巧，适合多数日常场景。', 5: '默认推荐～最近 5 轮通常足够接住人物与事件，又不容易把上下文撑得圆滚滚。'}[Number(settings.contextTurns)])
+                        : `现在会读最近 ${settings.contextTurns} 轮～长事件和多人剧情会更稳，但轮数越高，Token 也会跟着长胖。`
+                )}</p>
             </div>
 
             <div class="wb-setting-block">
@@ -887,7 +1022,7 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     ${settingButton('timePolicy', settings.timePolicy, 'cautious', '克制')}
                     ${settingButton('timePolicy', settings.timePolicy, 'open', '开放')}
                 </div>
-                <p>世界钟模式会先从故事上下文建立时间锚点，之后只根据正文实际发生的事件估算经过时长；正文时间栏跟随世界钟校准，而不是反过来每轮覆盖它。</p>
+                <p class="wb-setting-explanation">${escapeHtml(settingExplanation('timePolicy', settings.timePolicy))}</p>
             </div>
 
             <div class="wb-setting-toggle">
@@ -908,11 +1043,9 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
             </details>
 
             <details class="wb-settings-group" data-settings-group="worldbook" ${groupOpen('worldbook')}>
-                <summary><span>世界书人物</span><small>手动读取、预览与选择</small></summary>
-                <div class="wb-settings-group-body wb-settings-subgroup-stack">
-                    <details class="wb-settings-subgroup" data-settings-subgroup="worldbook-import" ${subgroupOpen('worldbook-import')}>
-                        <summary><span>人物导入</span><small>选择世界书、预览并勾选人物</small></summary>
-                        <div class="wb-settings-subgroup-body">
+                <summary><span>世界书人物</span><small>搜索、识别与批量导入</small></summary>
+                <div class="wb-settings-group-body">
+                    <div class="wb-settings-flat-section">
                     <form class="wb-worldbook-import" data-wb-form="worldbook">
                         <label>选择世界书
                             <select name="bookName" ${worldbookBooks.length ? '' : 'disabled'}>
@@ -922,30 +1055,66 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                                     : '<option value="">酒馆当前没有可读取的世界书</option>'}
                             </select>
                         </label>
-                        <button type="button" data-wb-action="scan-worldbook"
+                        <button class="wb-worldbook-scan-button" type="button" data-wb-action="scan-worldbook"
                             ${worldbook.phase === 'running' || !worldbookBooks.length ? 'disabled' : ''}>
-                            ${worldbook.phase === 'running' ? '正在读取…' : '读取条目预览'}
+                            ${worldbook.phase === 'running' ? '正在读取…' : '读取并识别人物'}
                         </button>
-                        <p>插件只在你点击时读取一次，不会每轮扫描世界书，也不会自动把所有条目当成 NPC。</p>
                         ${worldbook.message ? `<div class="wb-worldbook-status is-${escapeAttr(worldbook.phase)}">${escapeHtml(worldbook.message)}</div>` : ''}
                         ${worldbookEntries.length ? `
-                            <div class="wb-worldbook-entry-list">
-                                ${worldbookEntries.map(entry => `
-                                    <label class="wb-worldbook-entry ${entry.disabled ? 'is-disabled-entry' : ''}">
-                                        <input type="checkbox" name="entryIds" value="${escapeAttr(entry.uid)}">
-                                        <span>
-                                            <strong>${escapeHtml(entry.name)}</strong>
-                                            <small>${entry.disabled ? '世界书中已停用 · ' : ''}${escapeHtml((entry.keys || []).join('、') || `UID ${entry.uid}`)}</small>
-                                            <p>${escapeHtml(entry.content.slice(0, 220))}${entry.content.length > 220 ? '…' : ''}</p>
-                                        </span>
+                            <div class="wb-worldbook-browser">
+                                <label class="wb-worldbook-search">
+                                    <span>搜索条目</span>
+                                    <input type="search" name="worldbookSearch" data-wb-worldbook-search value="${escapeAttr(worldbookQuery)}"
+                                        placeholder="搜人物名、条目名、关键词或正文">
+                                </label>
+                                <div class="wb-worldbook-filter-row">
+                                    <label class="wb-worldbook-filter-chip ${worldbookOnlyPeople ? 'is-active' : ''}">
+                                        <input type="checkbox" data-wb-worldbook-filter="people" ${worldbookOnlyPeople ? 'checked' : ''}>
+                                        <span>只看疑似人物</span>
                                     </label>
-                                `).join('')}
+                                    <label class="wb-worldbook-filter-chip ${worldbookOnlyEnabled ? 'is-active' : ''}">
+                                        <input type="checkbox" data-wb-worldbook-filter="enabled" ${worldbookOnlyEnabled ? 'checked' : ''}>
+                                        <span>只看启用条目</span>
+                                    </label>
+                                </div>
+                                <div class="wb-worldbook-toolbar">
+                                    <span>共 ${worldbookEntries.length} 条 · 当前 ${filteredWorldbookEntries.length} 条 · 已选 ${worldbookSelectedCount} 条</span>
+                                    <div>
+                                        <button type="button" data-wb-action="select-worldbook-visible" ${filteredWorldbookEntries.length ? '' : 'disabled'}>全选当前</button>
+                                        <button type="button" data-wb-action="clear-worldbook-visible" ${filteredWorldbookEntries.length ? '' : 'disabled'}>取消当前</button>
+                                    </div>
+                                </div>
+                                <div class="wb-worldbook-entry-list">
+                                    ${filteredWorldbookEntries.length ? filteredWorldbookEntries.map(entry => `
+                                        <label class="wb-worldbook-entry ${entry.disabled ? 'is-disabled-entry' : ''} ${entry.likelyPerson ? 'is-person-candidate' : ''}">
+                                            <input id="wb-worldbook-entry-${escapeAttr(entry.uid)}" type="checkbox" name="entryIds" data-wb-worldbook-entry-id="${escapeAttr(entry.uid)}"
+                                                value="${escapeAttr(entry.uid)}" ${worldbookSelectedIds.has(String(entry.uid)) ? 'checked' : ''}>
+                                            <span>
+                                                <span class="wb-worldbook-entry-heading">
+                                                    <strong>${escapeHtml(entry.parsedName || entry.name)}</strong>
+                                                    ${entry.likelyPerson ? '<em>疑似人物</em>' : ''}
+                                                    ${entry.disabled ? '<em class="is-muted">已停用</em>' : ''}
+                                                </span>
+                                                ${entry.parsedName && entry.parsedName !== entry.name
+                                                    ? `<small>条目：${escapeHtml(entry.name)} · ${escapeHtml((entry.keys || []).join('、') || `UID ${entry.uid}`)}</small>`
+                                                    : `<small>${escapeHtml((entry.keys || []).join('、') || `UID ${entry.uid}`)}</small>`}
+                                                ${entry.profile?.matchedFields?.length
+                                                    ? `<div class="wb-worldbook-profile-hints">已识别：${escapeHtml(entry.profile.matchedFields.slice(0, 6).map(field => ({
+                                                        name: '姓名', nickname: '别称', gender: '性别', age: '年龄', birthday: '生日', species: '种族', identity: '身份', personality: '人格', values: '偏好', mbti: 'MBTI', appearance: '外貌', height: '身高', body: '体型', clothing: '穿着', background: '背景', relations: '关系', speech: '说话', behavior: '行为边界',
+                                                    }[field] || field)).join('、'))}</div>`
+                                                    : ''}
+                                                <p>${escapeHtml(entry.content.slice(0, 220))}${entry.content.length > 220 ? '…' : ''}</p>
+                                            </span>
+                                        </label>
+                                    `).join('') : `<div class="wb-worldbook-empty">当前筛选下没有条目。可以取消筛选或换个关键词。</div>`}
+                                </div>
+                                <button class="wb-primary-button wb-worldbook-import-button" type="submit" ${worldbookSelectedCount ? '' : 'disabled'}>
+                                    ${worldbookSelectedCount ? `导入已选人物（${worldbookSelectedCount}）` : '请选择要导入的人物'}
+                                </button>
                             </div>
-                            <button class="wb-primary-button" type="submit">导入勾选人物</button>
                         ` : ''}
                     </form>
-                        </div>
-                    </details>
+                    </div>
                 </div>
             </details>
 
@@ -975,31 +1144,31 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     </details>
 
                     <details class="wb-settings-subgroup" data-settings-subgroup="memory-history" ${subgroupOpen('memory-history')}>
-                        <summary><span>历史档案</span><small>自动整理、进度与手动建档</small></summary>
+                        <summary><span>自动整理</span><small>进度与手动整理</small></summary>
                         <div class="wb-settings-subgroup-body">
             <div class="wb-history-settings">
                 <div class="wb-history-heading">
                     <div>
-                        <label>长篇历史档案</label>
+                        <label>记忆整理</label>
                         <strong>${escapeHtml(
                             historyRunning
-                                ? memory.message || '正在扫描'
-                                : `${memory.facts || 0} 条事实 · ${memory.clues || 0} 条伏笔 · ${memory.summaries || 0} 段经历`,
+                                ? memory.message || '正在收拾记忆～'
+                                : '会自己收拾长期记忆～',
                         )}</strong>
                     </div>
-                    <span>${historyRunning ? `${historyPercent}%` : `已到第 ${Math.max(-1, Number(memory.indexedThroughMessageId ?? -1))} 层`}</span>
+                    <span>${historyRunning ? `${historyPercent}%` : (Number(memory.pendingAssistantResponses || 0) > 0 ? '有新增正文待收拾～' : '已经跟上正文啦～')}</span>
                 </div>
                 ${historyRunning ? `
                     <div class="wb-history-progress"><i style="width:${historyPercent}%"></i></div>
                 ` : ''}
-                <p>首次使用时分批扫描当前重抽分支；以后只整理新增正文。每批都会更新持续摘要、长期事实和伏笔状态。</p>
+                <p>会自动整理新增正文～重要事实、关系、承诺和没收尾的伏笔会乖乖留下来 (｡•̀ᴗ-)✧</p>
                 <div class="wb-memory-queue">
-                    <span>尚有 ${Math.max(0, Number(memory.pendingAssistantResponses || 0))} 条 AI 正文未整理</span>
+                    <span>待整理 ${Math.max(0, Number(memory.pendingAssistantResponses || 0))} 条正文</span>
                     <strong>${settings.memoryAutoIndexInterval > 0
-                        ? `自动阈值 ${settings.memoryAutoIndexInterval} 条`
-                        : '当前仅手动整理'}</strong>
+                        ? `自动 · 每 ${settings.memoryAutoIndexInterval} 轮`
+                        : '手动整理'}</strong>
                 </div>
-                <label>自动整理记忆</label>
+                <label>整理方式</label>
                 <div class="wb-option-row wb-option-row-four">
                     ${settingButton('memoryAutoIndexInterval', settings.memoryAutoIndexInterval, 0, '手动')}
                     ${settingButton('memoryAutoIndexInterval', settings.memoryAutoIndexInterval, 5, '每 5 轮')}
@@ -1007,15 +1176,14 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     ${settingButton('memoryAutoIndexInterval', settings.memoryAutoIndexInterval, 20, '每 20 轮')}
                 </div>
                 <label class="wb-number-setting">
-                    自定义新增回复数
+                    自定义间隔（轮）
                     <input type="number" min="0" max="50" step="1"
                         data-wb-setting="memoryAutoIndexInterval"
                         value="${escapeAttr(settings.memoryAutoIndexInterval)}">
                 </label>
-                <p>设为 N 后，每累计 N 条尚未整理的 AI 正文，自动整理一个新增批次；设为 0 则只手动整理。</p>
                 <button type="button" data-wb-action="scan-history"
                     ${historyRunning || !settings.memorySystemEnabled ? 'disabled' : ''}>
-                    ${Number(memory.indexedThroughMessageId ?? -1) < 0 ? '建立初始记忆档案' : '立即整理新增正文'}
+                    ${Number(memory.indexedThroughMessageId ?? -1) < 0 ? '整理当前记忆' : '立即整理'}
                 </button>
             </div>
                         </div>
@@ -1025,61 +1193,57 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
             </details>
 
             <details class="wb-settings-group" data-settings-group="calendar" ${groupOpen('calendar')}>
-                <summary><span>日历与数据</span><small>日期校准、导入与导出</small></summary>
-                <div class="wb-settings-group-body wb-settings-subgroup-stack">
-                    <details class="wb-settings-subgroup" data-settings-subgroup="calendar-clock" ${subgroupOpen('calendar-clock')}>
-                        <summary><span>主世界日历</span><small>正文校准、手动设定与快进</small></summary>
-                        <div class="wb-settings-subgroup-body">
-            <form class="wb-clock-form" data-wb-form="clock">
-                <div class="wb-clock-form-heading">
-                    <div><label>主世界日历</label><strong>${escapeHtml(clockLabel)}</strong></div>
-                    <span>每个聊天独立保存</span>
-                </div>
-                <label class="wb-calendar-name-field">
-                    历法名称
-                    <input name="calendarName" maxlength="40"
-                        value="${escapeAttr(clock.calendarName)}" placeholder="例如：帝国历">
-                </label>
-                <div class="wb-calendar-date-fields">
-                    <label><input name="year" type="number" min="1" max="9999"
-                        value="${clock.year}"> 年</label>
-                    <label><input name="month" type="number" min="1" max="12"
-                        value="${clock.month}"> 月</label>
-                    <label><input name="day" type="number" min="1" max="31"
-                        value="${clock.dayOfMonth}"> 日</label>
-                </div>
-                <div class="wb-clock-fields">
-                    <label><input name="hour" type="number" min="0" max="23" value="${clock.hour}"> 时</label>
-                    <label><input name="minute" type="number" min="0" max="59" value="${clock.minute}"> 分</label>
-                    <button type="button" data-wb-action="sync-clock-from-story">与正文校准</button>
-                    <button type="submit" class="wb-clock-manual-save">手动设定</button>
-                </div>
-                <p class="wb-clock-sync-note">“与正文校准”只读取最新一条有效正文；识别不到明确年月日或钟点时不会改动世界钟。</p>
-                <div class="wb-time-actions">
-                    <button type="button" data-wb-action="advance-clock" data-minutes="60">+ 1 小时</button>
-                    <button type="button" data-wb-action="advance-clock" data-minutes="360">+ 6 小时</button>
-                    <button type="button" data-wb-action="advance-clock" data-minutes="1440">+ 1 天</button>
-                </div>
-            </form>
+                <summary><span>日历</span><small>主世界时间、校准与快进</small></summary>
+                <div class="wb-settings-group-body">
+                    <form class="wb-clock-form" data-wb-form="clock">
+                        <div class="wb-clock-form-heading">
+                            <div><label>主世界日历</label><strong>${escapeHtml(clockLabel)}</strong></div>
+                            <span>每个聊天独立保存</span>
                         </div>
-                    </details>
-
-                    <details class="wb-settings-subgroup" data-settings-subgroup="calendar-data" ${subgroupOpen('calendar-data')}>
-                        <summary><span>数据备份</span><small>导出与导入当前世界</small></summary>
-                        <div class="wb-settings-subgroup-body">
-            <div class="wb-setting-actions">
-                <button type="button" data-wb-action="export-state">导出当前世界</button>
-                <button type="button" data-wb-action="import-state">导入世界状态</button>
-                <input class="wb-import-input" type="file" accept=".json,application/json">
-            </div>
+                        <label class="wb-calendar-name-field">
+                            历法名称
+                            <input name="calendarName" maxlength="40"
+                                value="${escapeAttr(clock.calendarName)}" placeholder="例如：帝国历">
+                        </label>
+                        <div class="wb-calendar-date-fields">
+                            <label><input name="year" type="number" min="1" max="9999"
+                                value="${clock.year}"> 年</label>
+                            <label><input name="month" type="number" min="1" max="12"
+                                value="${clock.month}"> 月</label>
+                            <label><input name="day" type="number" min="1" max="31"
+                                value="${clock.dayOfMonth}"> 日</label>
                         </div>
-                    </details>
+                        <div class="wb-clock-fields">
+                            <label><input name="hour" type="number" min="0" max="23" value="${clock.hour}"> 时</label>
+                            <label><input name="minute" type="number" min="0" max="59" value="${clock.minute}"> 分</label>
+                            <button type="button" data-wb-action="sync-clock-from-story">与正文校准</button>
+                            <button type="submit" class="wb-clock-manual-save">手动设定</button>
+                        </div>
+                        <p class="wb-clock-sync-note">正文给出可靠时间时，世界钟会自己跟上～这里也可以手动校准或快进。</p>
+                        <div class="wb-time-actions">
+                            <button type="button" data-wb-action="advance-clock" data-minutes="60">+ 1 小时</button>
+                            <button type="button" data-wb-action="advance-clock" data-minutes="360">+ 6 小时</button>
+                            <button type="button" data-wb-action="advance-clock" data-minutes="1440">+ 1 天</button>
+                        </div>
+                    </form>
                 </div>
             </details>
 
             <details class="wb-settings-group" data-settings-group="advanced" ${groupOpen('advanced')}>
                 <summary><span>高级与维护</span><small>过滤、恢复与诊断</small></summary>
                 <div class="wb-settings-group-body wb-advanced-settings-body wb-settings-subgroup-stack">
+                    <details class="wb-settings-subgroup" data-settings-subgroup="advanced-data" ${subgroupOpen('advanced-data')}>
+                        <summary><span>数据备份</span><small>导出与导入当前世界</small></summary>
+                        <div class="wb-settings-subgroup-body">
+                            <div class="wb-setting-actions">
+                                <button type="button" data-wb-action="export-state">导出当前世界</button>
+                                <button type="button" data-wb-action="import-state">导入世界状态</button>
+                                <input class="wb-import-input" type="file" accept=".json,application/json">
+                            </div>
+                            <p>要搬家、测试或大改前，先给当前世界留个备份吧～ (｡•̀ᴗ-)✧</p>
+                        </div>
+                    </details>
+
                     <details class="wb-settings-subgroup" data-settings-subgroup="advanced-tagfilter" ${subgroupOpen('advanced-tagfilter')}>
                         <summary><span>标签过滤</span><small>清理杂标签与 HTML 注释</small></summary>
                         <div class="wb-settings-subgroup-body">
@@ -1092,7 +1256,7 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                         </label>
                     </div>
                     <div class="wb-setting-block">
-                        <p>HTML 注释 <code>&lt;!-- ... --&gt;</code> 始终整块删除。匹配为严格字面（区分大小写）。开头可空：只填结尾时删除该结尾及之前全部；只填开头时从开头删到本条末尾。</p>
+                        <p>HTML 注释 <code>&lt;!-- ... --&gt;</code> 会整块拿掉～这里按字面严格匹配（区分大小写）。只填结尾时会删掉它和之前内容；只填开头时会从那里一路删到本条末尾。</p>
                         <div class="wb-tag-filter-list">
                             ${rules.map((rule, index) => `
                                 <div class="wb-tag-filter-rule" data-tag-filter-index="${index}">
@@ -1119,6 +1283,32 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                                 </div>
                             `).join('')}
                         </div>
+                        <div class="wb-tag-auto-tools">
+                            <div class="wb-tag-auto-head">
+                                <div><strong>自动提取候选</strong><span>只扫描，不会自动加入规则</span></div>
+                                <div class="wb-tag-auto-actions">
+                                    <button type="button" data-wb-action="scan-tag-candidates" data-count="1">扫描最新正文</button>
+                                    <button type="button" data-wb-action="scan-tag-candidates" data-count="5">扫描最近 5 条</button>
+                                </div>
+                            </div>
+                            ${tagCandidates.length ? `
+                                <div class="wb-tag-candidate-list">
+                                    ${tagCandidates.map((item, index) => `
+                                        <label class="wb-tag-candidate ${item.broad ? 'is-risky' : ''} ${item.alreadyAdded ? 'is-added' : ''}">
+                                            <input type="checkbox" data-wb-tag-candidate-index="${index}"
+                                                ${item.recommended ? 'checked' : ''} ${item.alreadyAdded ? 'disabled' : ''}>
+                                            <span>
+                                                <strong>&lt;${escapeHtml(item.tagName)}&gt;${item.alreadyAdded ? ' · 已添加' : ''}</strong>
+                                                <small>${item.count} 次${item.broad ? ' · 范围较宽，建议确认后再加' : ''}</small>
+                                                <code>${escapeHtml(item.open)} … ${escapeHtml(item.close)}</code>
+                                            </span>
+                                        </label>
+                                    `).join('')}
+                                </div>
+                                <button type="button" class="wb-tag-filter-add" data-wb-action="apply-tag-candidates">添加选中候选</button>
+                            ` : '<p class="wb-tag-auto-empty">点击扫描后，插件会把疑似成对标签列出来供你确认。</p>'}
+                        </div>
+
                         <button type="button" class="wb-tag-filter-add"
                             data-wb-action="add-tag-filter-rule"
                             ${rules.filter(rule => String(rule.open || '').trim() || String(rule.close || '').trim()).length >= 30 ? 'disabled' : ''}>
@@ -1149,7 +1339,7 @@ function renderSettings(state, settings, syncStatus, openGroups = new Set(), ope
                     <details class="wb-settings-subgroup" data-settings-subgroup="advanced-diagnostics" ${subgroupOpen('advanced-diagnostics')}>
                         <summary><span>故障诊断</span><small>安全复制诊断信息</small></summary>
                         <div class="wb-settings-subgroup-body">
-                            <p>包含版本、设备、接口模式和错误状态；不会复制 API Key、接口地址、正文或角色设定。</p>
+                            <p>会带上版本、设备、接口模式和错误状态，方便抓虫～API Key、接口地址、正文和角色设定都不会跟着跑出去。</p>
                             <div class="wb-setting-actions">
                                 <button type="button" data-wb-action="copy-diagnostics">复制诊断信息</button>
                                 <button type="button" data-wb-action="preview-notice">看看提示样式</button>
@@ -1237,7 +1427,7 @@ function renderPersonDrawer(person, observerMode, worldMinute, {
                 <h3>${escapeHtml(person.name)}</h3>
                 <p class="wb-drawer-place">${escapeHtml(person.location)}</p>
                 <button class="wb-person-edit-button" type="button" data-wb-action="open-person-editor"
-                    data-person-id="${escapeAttr(person.id)}">编辑人物卡</button>
+                    data-person-id="${escapeAttr(person.id)}" data-person-name="${escapeAttr(person.name)}">编辑人物卡</button>
                 <div class="wb-drawer-section"><span>正在做</span><strong>${escapeHtml(person.action)}</strong></div>
                 <div class="wb-drawer-section"><span>短期意图</span><strong>${escapeHtml(person.intent)}</strong></div>
                 ${person.longTermGoal ? `
@@ -1246,14 +1436,26 @@ function renderPersonDrawer(person, observerMode, worldMinute, {
                 ${person.identityAnchor ? `
                     <div class="wb-drawer-section is-character-anchor"><span>身份锚点</span><strong>${escapeHtml(person.identityAnchor)}</strong></div>
                 ` : ''}
+                ${person.appearanceProfile ? `
+                    <div class="wb-drawer-section is-character-anchor"><span>外貌设定</span><strong>${escapeHtml(person.appearanceProfile)}</strong></div>
+                ` : ''}
                 ${person.personalityAnchor ? `
                     <div class="wb-drawer-section is-character-anchor"><span>人格锚点</span><strong>${escapeHtml(person.personalityAnchor)}</strong></div>
+                ` : ''}
+                ${person.backgroundProfile ? `
+                    <div class="wb-drawer-section is-character-anchor"><span>背景与关系</span><strong>${escapeHtml(person.backgroundProfile)}</strong></div>
                 ` : ''}
                 ${person.speakingStyle ? `
                     <div class="wb-drawer-section is-character-anchor"><span>说话习惯</span><strong>${escapeHtml(person.speakingStyle)}</strong></div>
                 ` : ''}
                 ${person.behaviorBoundaries ? `
                     <div class="wb-drawer-section is-character-anchor"><span>行为边界</span><strong>${escapeHtml(person.behaviorBoundaries)}</strong></div>
+                ` : ''}
+                ${person.worldbookRaw ? `
+                    <details class="wb-worldbook-source-profile">
+                        <summary><span>世界书原始设定</span><small>${String(person.worldbookRaw).length} 字 · 点击查看</small></summary>
+                        <pre>${escapeHtml(person.worldbookRaw)}</pre>
+                    </details>
                 ` : ''}
                 ${person.trace ? `
                     <div class="wb-drawer-section"><span>最近轨迹</span><strong>${escapeHtml(person.trace)}</strong></div>
@@ -1341,7 +1543,7 @@ function renderNowView(state, observerMode, people, activeEvents) {
                 </div>
                 <div class="wb-world-pulse" aria-hidden="true">
                     <i></i><i></i><span></span>
-                    <strong>${state.pendingSync ? '待推演' : '持续中'}</strong>
+                    <strong>${state.needsReconciliation ? '待校准' : state.pendingSync ? '待推演' : '持续中'}</strong>
                 </div>
             </section>
 
@@ -1353,7 +1555,7 @@ function renderNowView(state, observerMode, people, activeEvents) {
                     </div>
                     <div class="wb-event-list is-compact">
                         ${activeEvents.slice(0, 2).map(event => renderEventCard(event, state)).join('')
-                            || renderEmpty('当前没有活动事件', '世界仍可继续推演人物状态。')}
+                            || renderEmpty('暗流今天很安静～', '没有正在发展的事件也没关系，人物们照样会过自己的日子 (˘ω˘)')}
                     </div>
                 </section>
 
@@ -1367,7 +1569,7 @@ function renderNowView(state, observerMode, people, activeEvents) {
                             person,
                             observerMode,
                             state.clock.absoluteMinute,
-                        )).join('') || renderEmpty('还没有人物轨迹', '完成一次世界推演后会出现在这里。')}
+                        )).join('') || renderEmpty('人物轨迹还没开张～', '跑一次世界推演，她们就会慢慢留下自己的生活痕迹。')}
                     </div>
                 </section>
             </div>
@@ -1378,14 +1580,14 @@ function renderNowView(state, observerMode, people, activeEvents) {
 function renderPeopleView(state, observerMode, people, openFolds = new Set()) {
     return `
         <div class="wb-view-intro">
-            <p>人物的行动首先属于她们自己。她们未说出口的心声只存在于幕后，不会偷渡成主角的知识。</p>
+            <p>每个人都会在镜头外继续过自己的日子啦～位置和行动会跟着世界一起变，没说出口的心声还是乖乖留在幕后 (｡•̀ᴗ-)✧</p>
             <div class="wb-memory-intro-actions">
                 <span>${people.length} 条可观测轨迹</span>
                 <button type="button" data-wb-action="open-person-editor">＋ 添加后台 NPC</button>
             </div>
         </div>
         <div class="wb-view-fold-head">
-            <span>默认只露出地点与当前动作，展开后查看意图、长期目标和幕后独白。</span>
+            <span>先看她们现在在哪、在做什么就好～想深挖再慢慢展开。</span>
             ${renderFoldToolbar('people:')}
         </div>
         <div class="wb-people-grid">
@@ -1403,7 +1605,12 @@ function renderPeopleView(state, observerMode, people, openFolds = new Set()) {
 }
 
 function renderPersonEditorModal(state, editor) {
-    const person = state.people.find(item => item.id === editor?.id) || null;
+    const editorId = String(editor?.id || '');
+    const editorName = String(editor?.name || '');
+    const person = state.people.find(item => (
+        item.id === editorId
+        && (!editorName || item.name === editorName)
+    )) || state.people.find(item => item.id === editorId) || null;
     return `
         <div class="wb-drawer-scrim" data-wb-action="close-person-editor">
             <form class="wb-event-form wb-person-editor" data-wb-form="person">
@@ -1412,6 +1619,7 @@ function renderPersonEditorModal(state, editor) {
                     <button type="button" data-wb-action="close-person-editor">×</button>
                 </div>
                 <input type="hidden" name="id" value="${escapeAttr(person?.id || '')}">
+                <input type="hidden" name="originalName" value="${escapeAttr(person?.name || '')}">
                 <label>姓名<input name="name" required maxlength="80" value="${escapeAttr(person?.name || '')}"></label>
                 <label>当前位置<input name="location" maxlength="160" value="${escapeAttr(person?.location || '')}"></label>
                 <label>正在做<textarea name="action" maxlength="280" rows="2">${escapeHtml(person?.action || '')}</textarea></label>
@@ -1421,10 +1629,14 @@ function renderPersonEditorModal(state, editor) {
                     <legend><span>角色约束</span><small>推演与即时观测都会遵守，AI 不会自动改写</small></legend>
                     <label>角色身份锚点<textarea name="identityAnchor" maxlength="500" rows="3"
                         placeholder="例如：男性，外表偏女性，使用“他”和男性称谓；狐族人外。也可填写非二元、无性别或自定义称谓。">${escapeHtml(person?.identityAnchor || '')}</textarea>
-                        <small>自由填写性别身份、称谓/代词、外貌表达、身体设定、物种、年龄阶段与社会身份；不限制为男女二选一。</small>
+                        <small>自由填写性别身份、称谓/代词、物种、年龄阶段与社会身份；外貌请单独写在“外貌设定”。不限制为男女二选一。</small>
                     </label>
+                    <label>外貌设定<textarea name="appearanceProfile" maxlength="700" rows="3"
+                        placeholder="例如：黑色短发，身高185cm，常穿深色衬衫。">${escapeHtml(person?.appearanceProfile || '')}</textarea></label>
                     <label>人格锚点<textarea name="personalityAnchor" maxlength="600" rows="3"
                         placeholder="例如：外冷内热，警惕权威；重视承诺，但不轻易示弱。">${escapeHtml(person?.personalityAnchor || '')}</textarea></label>
+                    <label>背景与关系<textarea name="backgroundProfile" maxlength="900" rows="4"
+                        placeholder="例如：成长经历、家庭关系、社会关系和既有重要经历。">${escapeHtml(person?.backgroundProfile || '')}</textarea></label>
                     <label>说话习惯<textarea name="speakingStyle" maxlength="360" rows="2"
                         placeholder="例如：句子简短，很少使用感叹号；紧张时会转移话题。">${escapeHtml(person?.speakingStyle || '')}</textarea></label>
                     <label>行为边界<textarea name="behaviorBoundaries" maxlength="500" rows="3"
@@ -1452,7 +1664,7 @@ function renderPersonEditorModal(state, editor) {
                 </div>
                 <div class="wb-form-note">关闭“参与镜头外推演”后，人物仍保存在名单里；只有正文让其出场时才更新。</div>
                 <div class="wb-person-editor-actions">
-                    ${person ? `<button type="button" data-wb-action="delete-manual-person"
+                    ${person ? `<button class="wb-person-delete-button" type="button" data-wb-action="delete-manual-person"
                         data-person-id="${escapeAttr(person.id)}" ${person.locked ? 'disabled' : ''}>删除人物</button>` : ''}
                     <button class="wb-primary-button" type="submit">${person ? '保存人物卡' : '加入后台名单'}</button>
                 </div>
@@ -1461,19 +1673,25 @@ function renderPersonEditorModal(state, editor) {
     `;
 }
 
-function renderCurrentsView(state, activeEvents, openFolds = new Set()) {
+function renderCurrentsView(state, activeEvents, openFolds = new Set(), settings = {}) {
     return `
         <div class="wb-view-intro">
-            <p>每条事件都锚定主世界时间。AI回复只触发推演，时钟没有前进时，事件也不会凭轮次长到100%。</p>
-            <button class="wb-inline-add" type="button" data-wb-action="open-event-form">＋ 放入一条暗流</button>
+            <p>这里装的是还没走完的事情～它们会跟着世界继续发展，结果一旦落地就真的算数啦 ( •̀ ω •́ )✧</p>
+            <div class="wb-view-inline-actions">
+                <label class="wb-view-toggle">
+                    <span>自动运行</span>
+                    <input type="checkbox" data-wb-setting="worldAutoEnabled" ${settings.worldAutoEnabled ? 'checked' : ''}>
+                </label>
+                <button class="wb-inline-add" type="button" data-wb-action="open-event-form">＋ 放入一条暗流</button>
+            </div>
         </div>
         <div class="wb-view-fold-head">
-            <span>摘要显示状态、地点和剩余时间；展开后查看后果、进度与操作。</span>
+            <span>先扫一眼状态、地点和剩余时间～想看细节再展开就好。</span>
             ${renderFoldToolbar('currents:')}
         </div>
         <div class="wb-event-list is-full">
             ${activeEvents.map(event => renderEventCard(event, state, true, openFolds)).join('')
-                || renderEmpty('进行中列表已经清空', '到时、取消或错过的事件会离开这里，结果转入回声。')}
+                || renderEmpty('暗流暂时清空啦～', '到时、取消或错过的事情会离开这里，结果会乖乖转去回声。')}
         </div>
     `;
 }
@@ -1481,26 +1699,201 @@ function renderCurrentsView(state, activeEvents, openFolds = new Set()) {
 function renderEchoesView(state, outcomes, openFolds = new Set()) {
     return `
         <div class="wb-view-intro">
-            <p>到时事件从进行中列表离开。只有正文真正承接过的结果，才会被标为“已由正文承接”。</p>
+            <p>事情走到结果后会来到这里～有没有被正文看见是另一回事，结果本身可不会凭空消失 (｡•̀ᴗ-)✧</p>
             <span>最近结果</span>
         </div>
         <div class="wb-view-fold-head">
-            <span>先看结果摘要与递交状态，需要时再展开完整记录。</span>
+            <span>结果是否存在，与正文是否看见，是两回事～先看看有没有碰到镜头吧。</span>
             ${renderFoldToolbar('echoes:')}
         </div>
         <div class="wb-echo-timeline">
             ${outcomes.map(event => renderOutcome(event, state, openFolds)).join('')
-                || renderEmpty('还没有形成结果', '后台发生不等于已经递交前台。')}
+                || renderEmpty('还没有回声呢～', '后台发生过的事，不等于已经被正文看见。等它真正形成结果再来这里。')}
         </div>
+    `;
+}
+
+function publicOpinionClaimLabel(status) {
+    return {
+        fact: '基于公开事实',
+        mixed: '事实与猜测混合',
+        rumor: '传闻 / 未证实',
+    }[status] || '事实与猜测混合';
+}
+
+function publicOpinionConfidenceLabel(confidence) {
+    return confidence === 'high' ? '较高可信' : '信息有限';
+}
+
+function publicOpinionSourceTypeLabel(sourceType) {
+    return sourceType === 'official' ? '🏛 官方 / 权威' : '🗣 非官方 / 小道';
+}
+
+function renderPublicOpinionAudience(item) {
+    const audiences = Array.isArray(item?.audienceTags) ? item.audienceTags.filter(Boolean).slice(0, 5) : [];
+    if (!audiences.length && !item?.scope) return '';
+    return `
+        <div class="wb-opinion-audience">
+            ${item?.scope ? `<span class="wb-opinion-scope">${escapeHtml(item.scope)}</span>` : ''}
+            ${audiences.map(tag => `<span>${escapeHtml(tag)}</span>`).join('')}
+        </div>
+    `;
+}
+
+function publicOpinionGeneratedLabel(value) {
+    if (!value) return '尚未生成';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '最近一次快照';
+    return date.toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    });
+}
+
+function renderPublicOpinionView(state, opinion = {}, mode = 'news', settings = {}) {
+    const news = Array.isArray(opinion.news) ? opinion.news : [];
+    const forums = Array.isArray(opinion.forums) ? opinion.forums : [];
+    const canonRunning = Boolean(opinion.canonRunning);
+    const sandboxRunning = Boolean(opinion.sandboxRunning);
+    const running = canonRunning || sandboxRunning || opinion.phase === 'running';
+    const stale = Boolean(opinion.stale && opinion.generatedAt);
+    const relatedEvents = new Map((state.events || []).map(event => [event.id, event]));
+    const sandbox = opinion.sandbox && typeof opinion.sandbox === 'object' ? opinion.sandbox : { news: [], forums: [], generatedAt: '' };
+    const sandboxItems = [...(sandbox.news || []), ...(sandbox.forums || [])];
+    const activeMode = ['forum', 'sandbox'].includes(mode) ? mode : 'news';
+    const statusMessage = opinion.error || opinion.message || '';
+    const hasMainOpinion = news.length > 0 || forums.length > 0;
+    const hasSandboxOpinion = sandboxItems.length > 0;
+    const showStatusMessage = Boolean(statusMessage && (opinion.phase === 'error' || activeMode !== 'sandbox' || !hasSandboxOpinion));
+    const renderRelated = item => {
+        const event = relatedEvents.get(item.relatedEventId);
+        return event
+            ? `<span class="wb-opinion-related">来源事件 · ${escapeHtml(event.title)}</span>`
+            : '';
+    };
+    return `
+        <div class="wb-opinion-toolbar">
+            <div class="wb-opinion-summary">
+                <p>镜头外今天在聊什么～只拿世界里真的公开、能察觉到的变化来吃瓜，不会自己造新闻 (˘▾˘)</p>
+                <div class="wb-opinion-meta">
+                    <span>快照 · ${escapeHtml(publicOpinionGeneratedLabel(opinion.generatedAt))}</span>
+                    ${stale
+                        ? '<span class="is-stale">世界往前走啦 · 刷新一下更准</span>'
+                        : `<span>${settings.publicOpinionRevealMode === 'relevant' ? '相关时可显露' : '安心吃瓜模式'}</span>`}
+                </div>
+            </div>
+            <div class="wb-opinion-actions">
+                <label class="wb-view-toggle">
+                    <span>自动更新</span>
+                    <input type="checkbox" data-wb-setting="publicOpinionAutoEnabled" ${settings.publicOpinionAutoEnabled ? 'checked' : ''}>
+                </label>
+                ${opinion.generatedAt ? `<button type="button" data-wb-action="clear-public-opinion" ${running ? 'disabled' : ''}>清空</button>` : ''}
+                <button type="button" data-wb-action="generate-public-opinion-sandbox" ${running ? 'disabled' : ''}>${sandboxRunning ? '正在闲逛…' : '随便逛逛～'}</button>
+                <button class="wb-inline-add" type="button" data-wb-action="generate-public-opinion" ${running ? 'disabled' : ''}>
+                    ${canonRunning ? '正在刷新世界舆情…' : (opinion.generatedAt ? '刷新世界舆情' : '生成当前舆情')}
+                </button>
+            </div>
+        </div>
+        <div class="wb-opinion-tabs" role="tablist" aria-label="舆情类型">
+            <button type="button" role="tab" data-wb-action="set-public-opinion-mode" data-mode="news"
+                aria-selected="${activeMode === 'news'}" class="${activeMode === 'news' ? 'is-active' : ''}">📰 新闻 <small>${news.length}</small></button>
+            <button type="button" role="tab" data-wb-action="set-public-opinion-mode" data-mode="forum"
+                aria-selected="${activeMode === 'forum'}" class="${activeMode === 'forum' ? 'is-active' : ''}">💬 论坛 <small>${forums.length}</small></button>
+            <button type="button" role="tab" data-wb-action="set-public-opinion-mode" data-mode="sandbox"
+                aria-selected="${activeMode === 'sandbox'}" class="${activeMode === 'sandbox' ? 'is-active' : ''}">🍿 闲逛 <small>${sandboxItems.length}</small></button>
+        </div>
+        ${showStatusMessage ? `<div class="wb-opinion-status is-${escapeAttr(opinion.phase || 'idle')} ${hasMainOpinion || hasSandboxOpinion ? 'is-compact' : ''}">${escapeHtml(statusMessage)}</div>` : ''}
+        ${activeMode === 'news' ? `
+            <div class="wb-news-grid">
+                ${news.map(item => `
+                    <article class="wb-news-card">
+                        <div class="wb-news-card-top">
+                            <span>${escapeHtml(item.category || '世界新闻')}</span>
+                            <small>${'●'.repeat(Math.max(1, Math.min(3, Number(item.heat) || 1)))}</small>
+                        </div>
+                        <div class="wb-opinion-source-row">
+                            <span class="is-${escapeAttr(item.sourceType || 'official')}">${escapeHtml(publicOpinionSourceTypeLabel(item.sourceType))}</span>
+                        </div>
+                        <h3>${escapeHtml(item.headline)}</h3>
+                        <p>${escapeHtml(item.summary)}</p>
+                        ${renderPublicOpinionAudience(item)}
+                        <div class="wb-news-card-foot">
+                            <span>${escapeHtml(item.source || '公开信息')} · ${escapeHtml(publicOpinionConfidenceLabel(item.confidence))}</span>
+                            ${renderRelated(item)}
+                        </div>
+                    </article>
+                `).join('') || renderEmpty('今天的世界有点安静～', '还没有值得上新闻的事，或者你还没生成舆情快照 (˘▾˘)')}
+            </div>
+        ` : activeMode === 'forum' ? `
+            <div class="wb-forum-list">
+                ${forums.map(item => `
+                    <article class="wb-forum-card">
+                        <div class="wb-forum-card-top">
+                            <span>${escapeHtml(item.board || '闲聊')}</span>
+                            <small class="is-${escapeAttr(item.claimStatus || 'mixed')}">${escapeHtml(publicOpinionClaimLabel(item.claimStatus))}</small>
+                        </div>
+                        <div class="wb-opinion-source-row">
+                            <span class="is-${escapeAttr(item.sourceType || 'unofficial')}">${escapeHtml(publicOpinionSourceTypeLabel(item.sourceType))}</span>
+                        </div>
+                        <h3>${escapeHtml(item.title)}</h3>
+                        <p>${escapeHtml(item.summary)}</p>
+                        ${renderPublicOpinionAudience(item)}
+                        <div class="wb-forum-heat"><span>热度</span><strong>${'●'.repeat(Math.max(1, Math.min(5, Number(item.heat) || 1)))}</strong></div>
+                        ${item.replies?.length ? `
+                            <details class="wb-forum-reply-fold">
+                                <summary>看看 ${item.replies.length} 条代表回复～</summary>
+                                <div class="wb-forum-replies">
+                                    ${item.replies.map(reply => `
+                                        <div><strong>${escapeHtml(reply.author)}</strong><p>${escapeHtml(reply.text)}</p></div>
+                                    `).join('')}
+                                </div>
+                            </details>
+                        ` : ''}
+                        <div class="wb-news-card-foot">${renderRelated(item)}</div>
+                    </article>
+                `).join('') || renderEmpty('论坛今天没吵起来～', '没有适合公开讨论的事，或者你还没生成舆情快照。')}
+            </div>
+        ` : `
+            <div class="wb-opinion-sandbox">
+                <div class="wb-memory-fact-note"><strong>🍿 纯娱乐沙盒</strong> · 下面这些只是“世界里可能有人在聊什么”的随手小报，不算正史，不会写进事件、记忆、NPC认知或正文因果。</div>
+                ${sandbox.generatedAt ? `<div class="wb-opinion-meta wb-opinion-meta-inline"><span>闲逛快照 · ${escapeHtml(publicOpinionGeneratedLabel(sandbox.generatedAt))}</span><button class="wb-opinion-meta-button" type="button" data-wb-action="clear-public-opinion-sandbox">收起这锅瓜</button></div>` : ''}
+                <div class="wb-news-grid">
+                    ${(sandbox.news || []).map(item => `
+                        <article class="wb-news-card is-sandbox">
+                            <div class="wb-news-card-top"><span>${escapeHtml(item.category || '闲逛新闻')}</span><small>NON-CANON</small></div>
+                            <h3>${escapeHtml(item.headline)}</h3>
+                            <p>${escapeHtml(item.summary)}</p>
+                            <div class="wb-news-card-foot"><span>${escapeHtml(item.source || '世界里的普通公开信息')}</span></div>
+                        </article>
+                    `).join('')}
+                </div>
+                <div class="wb-forum-list">
+                    ${(sandbox.forums || []).map(item => `
+                        <article class="wb-forum-card is-sandbox">
+                            <div class="wb-forum-card-top"><span>${escapeHtml(item.board || '闲聊')}</span><small>NON-CANON</small></div>
+                            <h3>${escapeHtml(item.title)}</h3>
+                            <p>${escapeHtml(item.summary)}</p>
+                            ${item.replies?.length ? `<details class="wb-forum-reply-fold"><summary>看看 ${item.replies.length} 条代表回复～</summary><div class="wb-forum-replies">${item.replies.map(reply => `<div><strong>${escapeHtml(reply.author)}</strong><p>${escapeHtml(reply.text)}</p></div>`).join('')}</div></details>` : ''}
+                        </article>
+                    `).join('')}
+                </div>
+                ${sandboxItems.length ? '' : renderEmpty('今天还没随便逛～', '点一下“随便逛逛～”，抽一锅和主线无关的小新闻和论坛水帖。')}
+            </div>
+        `}
     `;
 }
 
 function clueStatusLabel(status) {
     return {
-        open: '尚未呼应',
-        echoed: '已经回响',
-        resolved: '已经解决',
-        discarded: '不再有效',
+        open: '等待发芽',
+        developing: '正在发展',
+        echoed: '正在发展',
+        triggered: '已经触发',
+        resolved: '已经回收',
+        discarded: '已经放下',
     }[status] || '尚未呼应';
 }
 
@@ -1604,6 +1997,20 @@ function memoryClueGroupDescriptor(clue, state) {
     return { key: `clue:${label}`, label };
 }
 
+function memorySummaryLevelMeta(summary) {
+    if (!summary?.hierarchyManaged) {
+        return { label: '旧版经历', tone: 'legacy', description: '以前留下的阶段经历～照样会好好记着。' };
+    }
+    const level = Math.max(0, Math.min(3, Number(summary?.level) || 0));
+    const meta = [
+        { label: '近期片段', tone: 'detail', description: '离原正文最近的小片段～细节会比较多。' },
+        { label: '阶段小结', tone: 'stage', description: '一小段剧情的重点都收在这里啦～' },
+        { label: '章节经历', tone: 'chapter', description: '把更长一段经历收成重点～方便后面继续接上。' },
+        { label: '长期经历', tone: 'longterm', description: '真正跨过很久还重要的变化，会乖乖留在这里。' },
+    ];
+    return meta[level];
+}
+
 function renderMemoryActions(kind, item) {
     return `
         <div class="wb-memory-card-actions">
@@ -1650,8 +2057,8 @@ function renderMemoryView(state, observerMode, {
     const allClues = [...(memory.clues || [])]
         .filter(clue => observerMode === 'backstage' || clue.visibility !== 'hidden')
         .sort((a, b) => (
-            Number(['open', 'echoed'].includes(b.status))
-            - Number(['open', 'echoed'].includes(a.status))
+            Number(['open', 'developing', 'echoed', 'triggered'].includes(b.status))
+            - Number(['open', 'developing', 'echoed', 'triggered'].includes(a.status))
             || Number(b.importance || 0) - Number(a.importance || 0)
             || Number(b.updatedAt || 0) - Number(a.updatedAt || 0)
         ));
@@ -1660,6 +2067,7 @@ function renderMemoryView(state, observerMode, {
             (a, b) => Number(b.endMessageId || 0) - Number(a.endMessageId || 0),
         )
         : [];
+    const summaryById = new Map(allSummaries.map(summary => [String(summary.id || ''), summary]));
     const digest = observerMode === 'backstage' ? memory.digest : null;
     const normalizedFilter = ['active', 'facts', 'clues', 'episodes', 'all'].includes(filter)
         ? filter
@@ -1678,7 +2086,7 @@ function renderMemoryView(state, observerMode, {
         && (
             normalizedFilter === 'all'
             || normalizedFilter === 'clues'
-            || (normalizedFilter === 'active' && ['open', 'echoed'].includes(clue.status))
+            || (normalizedFilter === 'active' && ['open', 'developing', 'echoed', 'triggered'].includes(clue.status))
         )
     ));
     const summaries = allSummaries.filter(summary => (
@@ -1708,7 +2116,7 @@ function renderMemoryView(state, observerMode, {
         <article class="wb-memory-fact-card is-${escapeAttr(fact.status)}">
             <div class="wb-memory-fact-meta">
                 <span>${escapeHtml(memoryFactStatusLabel(fact.status))}</span>
-                <span>${escapeHtml(memoryConfidenceLabel(fact.confidence))} · 来源 ${escapeHtml(fact.sourceMessageId)}:${escapeHtml(fact.sourceSwipeId)}</span>
+                <span>${escapeHtml(memoryConfidenceLabel(fact.confidence))}</span>
             </div>
             ${!duplicateSubject && subject ? `<h4>${escapeHtml(subject)}</h4>` : ''}
             ${fact.predicate ? `<small>${escapeHtml(fact.predicate)}</small>` : ''}
@@ -1724,20 +2132,20 @@ function renderMemoryView(state, observerMode, {
         <article class="wb-clue-card is-${escapeAttr(clue.status)}">
             <div class="wb-clue-meta">
                 <span>${escapeHtml(clueStatusLabel(clue.status))}</span>
-                <span>第 ${escapeHtml(clue.sourceMessageId)} 层 · 重抽 ${escapeHtml(clue.sourceSwipeId)}</span>
             </div>
             <h4>${escapeHtml(clue.title)}</h4>
             <p>${escapeHtml(clue.text)}</p>
             ${clue.sourceExcerpt ? `<blockquote>${escapeHtml(clue.sourceExcerpt)}</blockquote>` : ''}
             ${clue.resolution ? `<div class="wb-clue-resolution">${escapeHtml(clue.resolution)}</div>` : ''}
+            ${clue.lifecycleReason && clue.lifecycleReason !== clue.resolution ? `<div class="wb-memory-fact-note">为什么变更：${escapeHtml(clue.lifecycleReason)}</div>` : ''}
             ${renderMemoryActions('clue', clue)}
         </article>
     `;
     return `
         <div class="wb-view-intro wb-memory-intro">
-            <p>记忆会区分长期事实、未回收伏笔和阶段经历；旧说法被新正文改变时会保留版本关系，不把废弃分支悄悄混回来。</p>
+            <p>重要事实、经历和没收尾的伏笔会留在这里～不用管底下怎么收拾，记得住就好啦 (｡•̀ᴗ-)✧</p>
             <div class="wb-memory-intro-actions">
-                <span>${allFacts.filter(fact => ['active', 'disputed'].includes(fact.status)).length} 条有效事实 · ${allClues.filter(clue => ['open', 'echoed'].includes(clue.status)).length} 条待回收伏笔</span>
+                <span>${allFacts.filter(fact => ['active', 'disputed'].includes(fact.status)).length} 条事实 · ${allClues.filter(clue => ['open', 'developing', 'echoed', 'triggered'].includes(clue.status)).length} 条伏笔</span>
                 <button type="button" data-wb-action="open-memory-editor" data-memory-kind="fact">＋ 新增记忆</button>
             </div>
         </div>
@@ -1757,16 +2165,25 @@ function renderMemoryView(state, observerMode, {
                 </label>
                 <small>${query ? `找到 ${resultCount} 条` : `当前分类 ${resultCount} 条`}</small>
             </div>
+            ${(memory.metabolismLog || []).length ? `
+                <details class="wb-fold wb-memory-digest" data-fold-key="memory:metabolism"
+                    ${foldOpenAttr(openFolds, 'memory:metabolism')}>
+                    <summary class="wb-memory-digest-summary">
+                        <span><strong>最近收拾了什么～</strong></span>
+                        <span class="wb-fold-meta"><small>${Math.min(12, (memory.metabolismLog || []).length)} 条最近变化</small><i class="wb-fold-chevron" aria-hidden="true"></i></span>
+                    </summary>
+                    <div class="wb-fold-body wb-memory-digest-body">
+                        ${(memory.metabolismLog || []).slice(-12).reverse().map(item => `<p><strong>${escapeHtml(item.kind === 'fact' ? '事实' : item.kind === 'clue' ? '伏笔' : '经历')}</strong> · ${escapeHtml(item.action || '更新')}<br><small>${escapeHtml(item.reason || '已按后续内容整理')}</small></p>`).join('')}
+                    </div>
+                </details>
+            ` : ''}
             ${digest?.text ? `
                 <details class="wb-fold wb-memory-digest" data-fold-key="memory:digest"
                     ${foldOpenAttr(openFolds, 'memory:digest')}>
                     <summary class="wb-memory-digest-summary">
-                        <span>
-                            <small>CONTINUOUS MEMORY</small>
-                            <strong>持续摘要</strong>
-                        </span>
+                        <span><strong>长期摘要</strong></span>
                         <span class="wb-fold-meta">
-                            <small>整理至消息 ${escapeHtml(digest.throughMessageId)}</small>
+                            <small>已经乖乖整理好啦～</small>
                             <i class="wb-fold-chevron" aria-hidden="true"></i>
                         </span>
                     </summary>
@@ -1782,7 +2199,7 @@ function renderMemoryView(state, observerMode, {
             <div class="wb-memory-layout">
                 <section class="wb-memory-section ${shownFacts.length ? '' : 'is-hidden'}">
                     <div class="wb-section-heading wb-memory-heading-with-folds">
-                        <div><span>DURABLE FACTS</span><h3>长期事实</h3></div>
+                        <div><h3>长期事实</h3></div>
                         ${renderFoldToolbar('memory:facts:')}
                     </div>
                     <div class="wb-memory-group-list">
@@ -1803,12 +2220,12 @@ function renderMemoryView(state, observerMode, {
                                     </div>
                                 </details>
                             `;
-                        }).join('') || renderEmpty('还没有长期事实', '明确成立且未来仍有用的信息会沉淀在这里。')}
+                        }).join('') || renderEmpty('还没有长期事实～', '以后真的重要、还会用到的事情会慢慢留在这里。')}
                     </div>
                 </section>
                 <section class="wb-memory-section ${shownClues.length ? '' : 'is-hidden'}">
                     <div class="wb-section-heading wb-memory-heading-with-folds">
-                        <div><span>UNRESOLVED THREADS</span><h3>伏笔簿</h3></div>
+                        <div><h3>伏笔簿</h3></div>
                         ${renderFoldToolbar('memory:clues:')}
                     </div>
                     <div class="wb-memory-group-list">
@@ -1829,37 +2246,47 @@ function renderMemoryView(state, observerMode, {
                                     </div>
                                 </details>
                             `;
-                        }).join('') || renderEmpty('伏笔簿还是空的', '真正需要回收的线索会出现在这里。')}
+                        }).join('') || renderEmpty('伏笔簿还是空的～', '以后有需要惦记着回收的线索，它们会自己冒出来。')}
                     </div>
                 </section>
             </div>
             <section class="wb-memory-summary-section ${shownSummaries.length ? '' : 'is-hidden'}">
                 <div class="wb-section-heading wb-memory-heading-with-folds">
-                    <div><span>EPISODIC MEMORY</span><h3>阶段经历</h3></div>
+                    <div><h3>经历</h3></div>
                     ${renderFoldToolbar('memory:summary:')}
                 </div>
                 <div class="wb-summary-list">
                     ${shownSummaries.map(summary => {
                         const foldKey = `memory:summary:${summary.id || `${summary.startMessageId}-${summary.endMessageId}`}`;
+                        const levelMeta = memorySummaryLevelMeta(summary);
+                        const sourceSummaries = (summary.sourceSummaryIds || [])
+                            .map(id => summaryById.get(String(id)))
+                            .filter(Boolean);
+                        const parent = summary.parentId ? summaryById.get(String(summary.parentId)) : null;
                         return `
-                            <details class="wb-fold wb-summary-card" data-fold-key="${escapeAttr(foldKey)}"
+                            <details class="wb-fold wb-summary-card is-${escapeAttr(levelMeta.tone)}" data-fold-key="${escapeAttr(foldKey)}"
                                 ${foldOpenAttr(openFolds, foldKey)}>
                                 <summary class="wb-summary-card-summary">
-                                    <span>
-                                        <small>消息 ${escapeHtml(summary.startMessageId)}—${escapeHtml(summary.endMessageId)}</small>
-                                        <strong>${escapeHtml(summary.title)}</strong>
-                                    </span>
+                                    <span><strong>${escapeHtml(summary.title)}</strong></span>
                                     <i class="wb-fold-chevron" aria-hidden="true"></i>
                                 </summary>
                                 <div class="wb-fold-body wb-summary-card-body">
                                     <p>${escapeHtml(summary.summary)}</p>
+                                    <details class="wb-memory-lineage">
+                                        <summary>这段记忆从哪来～</summary>
+                                        <div>
+                                            <p>${escapeHtml(levelMeta.label)} · 消息 ${escapeHtml(summary.startMessageId)}—${escapeHtml(summary.endMessageId)}</p>
+                                            ${parent ? `<p>已经收进：${escapeHtml(parent.title)}</p>` : ''}
+                                            ${sourceSummaries.length ? `<p>还有 ${sourceSummaries.length} 条更细的来源可以追溯～</p>` : ''}
+                                        </div>
+                                    </details>
                                     ${renderMemoryActions('summary', summary)}
                                 </div>
                             </details>
                         `;
                     }).join('') || renderEmpty(
-                        observerMode === 'backstage' ? '还没有阶段经历' : '阶段经历只在幕后视角显示',
-                        observerMode === 'backstage' ? '自动整理或建立历史档案后会出现在这里。' : '',
+                        observerMode === 'backstage' ? '还没有分层经历' : '分层经历只在幕后视角显示',
+                        observerMode === 'backstage' ? '正文整理后，重要经历会慢慢出现在这里～' : '',
                     )}
                 </div>
             </section>
@@ -1923,37 +2350,19 @@ function renderMemoryEditorModal(state, editor) {
     `;
 }
 
-function renderArchiveView(state, outcomes, openFolds = new Set()) {
-    const combined = [
-        ...state.archive.map(entry => ({ entry, recordKind: 'archive' })),
-        ...outcomes.filter(event => (
-            ['delivered', 'expired'].includes(event.delivery?.state)
-            || event.visibility === 'hidden'
-        )).map(entry => ({ entry, recordKind: 'echo' })),
-    ];
-    const seen = new Set();
-    const archived = combined.filter(({ entry }) => {
-        const key = entry.eventId || entry.id;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
+function renderArchiveView(state, openFolds = new Set()) {
+    const archived = Array.isArray(state.archive) ? state.archive : [];
     return `
         <div class="wb-view-intro">
-            <p>没有抵达镜头的故事也不会凭空消失。这里保留世界后果，不把它们冒充成任何角色的记忆。</p>
+            <p>没被镜头看见的事情也不会凭空蒸发～这里记着那些真的发生过、却悄悄错过正文的世界历史。</p>
             <span>世界账本</span>
         </div>
-        <div class="wb-view-fold-head">
-            <span>账本默认保留日期、标题和摘要，完整内容按需展开。</span>
-            ${renderFoldToolbar('archive:')}
-        </div>
         <div class="wb-archive-ledger">
-            ${archived.map(({ entry, recordKind }) => renderArchiveEntry(entry, state, recordKind, openFolds)).join('')
-                || renderEmpty('纪事还是空的', '稳定结果形成后会留下可追溯记录。')}
+            ${archived.map(entry => renderArchiveEntry(entry, state, 'archive', openFolds)).join('')
+                || renderEmpty('纪事簿还是空的～', '还没有哪段世界历史悄悄错过镜头 (˘ω˘)')}
         </div>
     `;
 }
-
 
 function renderWorldEditorModal(state) {
     return `
@@ -2110,6 +2519,7 @@ export function createWorldBackstageUI({
     getSettings,
     getSyncStatus = () => ({ phase: 'idle', message: '尚未进行世界推演' }),
     onAction,
+    pluginVersion = '',
 }) {
     const root = document.createElement('div');
     root.id = 'world-backstage-root';
@@ -2130,6 +2540,15 @@ export function createWorldBackstageUI({
     }
     syncVisualViewportInsets();
 
+    function ensureMounted() {
+        if (!root.isConnected) document.body.appendChild(root);
+        syncVisualViewportInsets();
+        const position = getSettings().orbPosition;
+        if (position && root.querySelector('.wb-world-orb')) positionOrbElements(position.x, position.y);
+        if (!root.querySelector('.wb-world-orb')) render();
+        return root.isConnected;
+    }
+
     let activeView = 'now';
     let renderedView = activeView;
     let observerMode = 'backstage';
@@ -2145,6 +2564,7 @@ export function createWorldBackstageUI({
     let closeTimer = null;
     let closing = false;
     let panelEntrancePending = false;
+    let publicOpinionMode = 'news';
     let memorySearchTimer = null;
     let memoryFilter = 'active';
     let memoryQuery = '';
@@ -2154,13 +2574,19 @@ export function createWorldBackstageUI({
     let worldEditorOpen = false;
     let recordEditor = null;
     let settingsScrollTop = 0;
-    let openSettingsGroups = new Set(['connection', 'simulation']);
-    let openSettingsSubgroups = new Set(['connection-main']);
+    let openSettingsGroups = new Set();
+    let openSettingsSubgroups = new Set();
     let openContentFolds = new Set();
     let eventFormDraft = null;
     let clockFormDraft = null;
     let apiFormDraft = null;
     let tagFilterDraftRules = null; // null = use settings; array may include empty draft cards
+    let tagFilterCandidates = [];
+    let worldbookQuery = '';
+    let worldbookOnlyPeople = false;
+    let worldbookOnlyEnabled = false;
+    let worldbookSelectedIds = new Set();
+    let worldbookSearchTimer = null;
     let skipApiDraftCapture = false;
     let skipTagFilterDraftCapture = false;
     const viewScrollTop = new Map();
@@ -2191,6 +2617,25 @@ export function createWorldBackstageUI({
             customApiKey: replacementKey || getSettings().customApiKey,
             customApiModel: data.customApiModel,
             customApiTransport: data.customApiTransport,
+        };
+    }
+
+    function apiRequestFromDraft(data, { requireModel = true } = {}) {
+        const settings = getSettings();
+        const profileId = String(data.profileId || '').trim();
+        const existingProfile = (settings.apiProfiles || []).find(item => item.id === profileId);
+        const key = String(data.customApiCredential || '').trim()
+            || existingProfile?.key
+            || (!profileId ? settings.customApiKey : '');
+        const model = String(data.customApiModel || '').trim();
+        if (!key) throw new Error('这个接口还缺 API Key 哦～');
+        if (requireModel && !model) throw new Error('先选个模型再测试吧～');
+        return {
+            url: data.customApiUrl,
+            key,
+            model,
+            transport: data.customApiTransport,
+            label: String(data.profileName || existingProfile?.name || '这个接口').trim() || '这个接口',
         };
     }
 
@@ -2377,7 +2822,7 @@ export function createWorldBackstageUI({
             : state.events.filter(event => event.visibility !== 'hidden');
         const activeEvents = visibleEvents.filter(isActiveEvent);
         const outcomes = visibleEvents
-            .filter(event => event.status === 'ready' || isTerminalEvent(event))
+            .filter(event => (event.status === 'ready' || isTerminalEvent(event)) && event.delivery?.state !== 'expired')
             .sort((a, b) => Number(b.resolvedAt ?? b.updatedAt) - Number(a.resolvedAt ?? a.updatedAt));
         const person = displayPeople.find(item => item.id === selectedPersonId);
         const presentPersonIds = new Set(syncStatus.presentPersonIds || []);
@@ -2402,15 +2847,16 @@ export function createWorldBackstageUI({
         let content = '';
         if (activeView === 'now') content = renderNowView(state, observerMode, visiblePeople, activeEvents);
         if (activeView === 'people') content = renderPeopleView(state, observerMode, visiblePeople, openContentFolds);
-        if (activeView === 'currents') content = renderCurrentsView(state, activeEvents, openContentFolds);
+        if (activeView === 'currents') content = renderCurrentsView(state, activeEvents, openContentFolds, settings);
         if (activeView === 'echoes') content = renderEchoesView(state, outcomes, openContentFolds);
+        if (activeView === 'opinion') content = renderPublicOpinionView(state, syncStatus.publicOpinion || {}, publicOpinionMode, settings);
         if (activeView === 'memory') content = renderMemoryView(state, observerMode, {
             query: memoryQuery,
             filter: memoryFilter,
             visibleCount: memoryVisibleCount,
             openFolds: openContentFolds,
         });
-        if (activeView === 'archive') content = renderArchiveView(state, outcomes, openContentFolds);
+        if (activeView === 'archive') content = renderArchiveView(state, openContentFolds);
 
         root.className = `wb-root theme-${theme} wb-size-${settings.uiScale} ${settings.enabled ? 'is-enabled' : 'is-disabled'}`;
         root.innerHTML = `
@@ -2428,16 +2874,18 @@ export function createWorldBackstageUI({
                 <strong>世界背面</strong>
                 <span>${escapeHtml(
                     memoryPhase === 'error'
-                        ? syncStatus.memory?.message || '上次记忆整理失败，打开可查看原因'
+                        ? syncStatus.memory?.message || '记忆整理刚刚绊了一下 QAQ，点开看看原因～'
                         : memoryPhase === 'running'
-                        ? syncStatus.memory.message || '正在整理长期记忆'
+                        ? syncStatus.memory.message || '记忆正在悄悄收拾中～ (｡•̀ᴗ-)✧'
                         : orbProcessing
-                            ? syncStatus.message || '世界正在推演'
+                            ? syncStatus.message || '镜头外的世界正在悄悄运转中… ( •̀ ω •́ )✧'
                             : syncStatus.phase === 'error'
-                                ? '上次推演失败，打开可查看原因'
+                                ? '唔，世界这次没转起来 QAQ，点开看看原因～'
                                 : state.pendingSync
-                                    ? '最新正文等待推演'
-                                    : `${pendingDeliveries} 条变化正在靠近镜头`,
+                                    ? '新正文正在乖乖排队等推演～ (｡•̀ᴗ-)✧'
+                                    : pendingDeliveries > 0
+                                        ? `${pendingDeliveries} 条变化正慢慢靠近镜头～`
+                                        : '镜头之外暂时安安静静的～ (˘ω˘)',
                 )}</span>
             </div>
 
@@ -2448,7 +2896,7 @@ export function createWorldBackstageUI({
                             <div class="wb-brand">
                                 ${renderBrandMark()}
                                 <div>
-                            <span class="wb-brand-line"><h1>世界背面</h1><i>正式版 1.0.2</i></span>
+                            <span class="wb-brand-line"><h1>世界背面</h1><i>正式版 ${escapeHtml(pluginVersion || '1.1.0')}</i></span>
                                     <p>镜头之外，世界仍在继续</p>
                                 </div>
                             </div>
@@ -2513,14 +2961,18 @@ export function createWorldBackstageUI({
                             <div class="wb-content-column">
                                 <div class="wb-view-header">
                                     <div><span>${currentView.eyebrow}</span><h2>${currentView.label}</h2></div>
-                                    <div class="wb-observer-switch">
-                                        <button type="button" data-wb-action="set-observer" data-mode="backstage"
-                                            aria-pressed="${observerMode === 'backstage'}"
-                                            class="${observerMode === 'backstage' ? 'is-active' : ''}">幕后视角</button>
-                                        <button type="button" data-wb-action="set-observer" data-mode="known"
-                                            aria-pressed="${observerMode === 'known'}"
-                                            class="${observerMode === 'known' ? 'is-active' : ''}">角色所知</button>
-                                    </div>
+                                    ${activeView === 'opinion' ? `
+                                        <div class="wb-public-readonly-badge"><i></i>只读观察</div>
+                                    ` : `
+                                        <div class="wb-observer-switch">
+                                            <button type="button" data-wb-action="set-observer" data-mode="backstage"
+                                                aria-pressed="${observerMode === 'backstage'}"
+                                                class="${observerMode === 'backstage' ? 'is-active' : ''}">幕后视角</button>
+                                            <button type="button" data-wb-action="set-observer" data-mode="known"
+                                                aria-pressed="${observerMode === 'known'}"
+                                                class="${observerMode === 'known' ? 'is-active' : ''}">角色所知</button>
+                                        </div>
+                                    `}
                                 </div>
                                 ${renderSyncStrip(syncStatus)}
                                 <div class="wb-view-content ${viewChanged ? 'is-entering' : ''}">${content}</div>
@@ -2550,6 +3002,13 @@ export function createWorldBackstageUI({
                                 openSettingsSubgroups,
                                 apiFormDraft,
                                 visibleTagFilterRules(settings),
+                                tagFilterCandidates,
+                                {
+                                    query: worldbookQuery,
+                                    onlyPeople: worldbookOnlyPeople,
+                                    onlyEnabled: worldbookOnlyEnabled,
+                                    selectedIds: worldbookSelectedIds,
+                                },
                             )}
                         </div>
                     ` : ''}
@@ -2849,10 +3308,18 @@ export function createWorldBackstageUI({
             return;
         }
         if (action === 'toggle-settings') {
-            settingsOpen = !settingsOpen;
-            if (!settingsOpen) {
+            const opening = !settingsOpen;
+            settingsOpen = opening;
+            if (opening) {
+                // 每次打开观测设置都从干净的折叠态开始～需要哪块再点哪块，
+                // 避免上一次打开的几个大模块一股脑铺满屏幕。
+                openSettingsGroups = new Set();
+                openSettingsSubgroups = new Set();
+                settingsScrollTop = 0;
+            } else {
                 clockFormDraft = null;
                 tagFilterDraftRules = null;
+                tagFilterCandidates = [];
             }
             render();
             return;
@@ -2871,6 +3338,79 @@ export function createWorldBackstageUI({
             const current = visibleTagFilterRules(settings).filter((_, i) => i !== index);
             skipTagFilterDraftCapture = true;
             await persistTagFilterRules(current);
+            render();
+            return;
+        }
+        if (action === 'scan-tag-candidates') {
+            const result = await invokeAction('scan-tag-candidates', {
+                count: Number(target.dataset.count) || 1,
+            });
+            tagFilterCandidates = Array.isArray(result) ? result : [];
+            openSettingsGroups.add('advanced');
+            openSettingsSubgroups.add('advanced-tagfilter');
+            render();
+            return;
+        }
+        if (action === 'apply-tag-candidates') {
+            const settings = getSettings();
+            const current = visibleTagFilterRules(settings).map(rule => ({ ...rule }));
+            const selected = [...root.querySelectorAll('[data-wb-tag-candidate-index]:checked')]
+                .map(input => tagFilterCandidates[Number(input.dataset.wbTagCandidateIndex)])
+                .filter(Boolean)
+                .filter(item => !item.alreadyAdded);
+            const seen = new Set(current.map(rule => `${String(rule.open || '').trim()}\u0000${String(rule.close || '').trim()}`));
+            let added = 0;
+            for (const item of selected) {
+                const key = `${item.open}\u0000${item.close}`;
+                if (seen.has(key) || current.length >= 30) continue;
+                current.push({ open: item.open, close: item.close });
+                seen.add(key);
+                added += 1;
+            }
+            await persistTagFilterRules(current);
+            tagFilterCandidates = tagFilterCandidates.map(item => ({
+                ...item,
+                alreadyAdded: item.alreadyAdded || seen.has(`${item.open}\u0000${item.close}`),
+                recommended: false,
+            }));
+            notify(added ? `已加入 ${added} 条过滤规则。` : '没有新的候选需要加入。', added ? 'success' : 'info');
+            render();
+            return;
+        }
+        if (action === 'set-public-opinion-mode') {
+            publicOpinionMode = ['forum', 'sandbox'].includes(target.dataset.mode) ? target.dataset.mode : 'news';
+            render();
+            return;
+        }
+        if (action === 'generate-public-opinion') {
+            const result = await invokeAction('generate-public-opinion');
+            if (result?.kind === 'sandbox') {
+                publicOpinionMode = 'sandbox';
+                notify('正史这轮没什么瓜～顺手给你捞了一锅闲逛内容，放心，不算正史 `(ﾉ◕ヮ◕)ﾉ`', 'info');
+            } else if (result) {
+                notify('世界舆情刷新好啦～来看看大家又在聊什么 `(ﾉ◕ヮ◕)ﾉ`', 'success');
+            }
+            render();
+            return;
+        }
+        if (action === 'generate-public-opinion-sandbox') {
+            const result = await invokeAction('generate-public-opinion-sandbox');
+            if (result) {
+                publicOpinionMode = 'sandbox';
+                notify('随便逛到一锅新鲜瓜～放心，这些不算正史 `(≧▽≦)`', 'success');
+            }
+            render();
+            return;
+        }
+        if (action === 'clear-public-opinion-sandbox') {
+            await invokeAction('clear-public-opinion-sandbox');
+            render();
+            return;
+        }
+        if (action === 'clear-public-opinion') {
+            const confirmed = globalThis.confirm?.('(・_・;)  清空当前舆情快照吗？世界状态不会受到影响。');
+            if (confirmed === false) return;
+            await invokeAction('clear-public-opinion');
             render();
             return;
         }
@@ -2900,7 +3440,7 @@ export function createWorldBackstageUI({
             return;
         }
         if (action === 'open-person-editor') {
-            personEditor = { id: target.dataset.personId || '' };
+            personEditor = { id: target.dataset.personId || '', name: target.dataset.personName || '' };
             selectedPersonId = null;
             personObservation = null;
             render();
@@ -2967,13 +3507,10 @@ export function createWorldBackstageUI({
             if (setting === 'apiMode' && value === 'custom') {
                 window.setTimeout(() => {
                     const connectionGroup = root.querySelector('.wb-settings-group[data-settings-group="connection"]');
-                    const mainGroup = root.querySelector('.wb-settings-subgroup[data-settings-subgroup="connection-main"]');
                     const customGroup = root.querySelector('.wb-settings-subgroup[data-settings-subgroup="connection-custom"]');
                     if (connectionGroup) connectionGroup.open = true;
-                    if (mainGroup) mainGroup.open = true;
                     if (customGroup) customGroup.open = true;
                     openSettingsGroups.add('connection');
-                    openSettingsSubgroups.add('connection-main');
                     openSettingsSubgroups.add('connection-custom');
                     const form = root.querySelector('[data-wb-form="api"]');
                     if (!form) return;
@@ -3012,9 +3549,32 @@ export function createWorldBackstageUI({
         }
         if (action === 'scan-worldbook') {
             const form = target.closest('[data-wb-form="worldbook"]');
-            await invokeAction('scan-worldbook', {
+            worldbookSelectedIds = new Set();
+            const result = await invokeAction('scan-worldbook', {
                 bookName: form?.elements?.bookName?.value || '',
             });
+            if (result && Array.isArray(result.entries)) {
+                const likelyCount = result.entries.filter(entry => entry.likelyPerson).length;
+                if (likelyCount > 0 && likelyCount < result.entries.length) worldbookOnlyPeople = true;
+            }
+            render();
+            return;
+        }
+        if (action === 'select-worldbook-visible' || action === 'clear-worldbook-visible') {
+            const entries = Array.isArray(getSyncStatus()?.worldbook?.entries)
+                ? getSyncStatus().worldbook.entries
+                : [];
+            const visible = filterWorldbookEntries(entries, {
+                query: worldbookQuery,
+                onlyPeople: worldbookOnlyPeople,
+                onlyEnabled: worldbookOnlyEnabled,
+            });
+            const next = new Set(worldbookSelectedIds);
+            for (const entry of visible) {
+                if (action === 'select-worldbook-visible') next.add(String(entry.uid));
+                else next.delete(String(entry.uid));
+            }
+            worldbookSelectedIds = next;
             render();
             return;
         }
@@ -3055,40 +3615,149 @@ export function createWorldBackstageUI({
             render();
             return;
         }
+        if (action === 'save-api-profile-from-form') {
+            const form = target.closest('[data-wb-form="api"]');
+            if (!form) return;
+            const urlField = form.elements?.customApiUrl;
+            const modelField = form.elements?.customApiModel;
+            if (urlField && !urlField.checkValidity()) {
+                urlField.reportValidity();
+                return;
+            }
+            if (modelField && !String(modelField.value || '').trim()) {
+                modelField.focus();
+                notify('先选个模型再保存方案吧～', 'error');
+                return;
+            }
+            const data = readApiForm(form);
+            const profileId = String(data.profileId || '').trim();
+            const existingProfile = (getSettings().apiProfiles || []).find(item => item.id === profileId);
+            const key = String(data.customApiCredential || '').trim()
+                || existingProfile?.key
+                || (!profileId ? getSettings().customApiKey : '');
+            if (!key) {
+                notify('这个方案还缺 API Key 哦～', 'error');
+                form.elements?.customApiCredential?.focus();
+                return;
+            }
+            const name = String(data.profileName || '').trim()
+                || String(data.customApiModel || '').trim()
+                || '我的独立 API';
+            const completed = await invokeAction('save-api-profile', {
+                id: profileId,
+                name,
+                url: data.customApiUrl,
+                key: String(data.customApiCredential || '').trim(),
+                model: data.customApiModel,
+                transport: data.customApiTransport,
+            });
+            if (completed) {
+                forgetApiKeyDraft(data);
+                openSettingsSubgroups.add('connection-profiles');
+            }
+            render();
+            return;
+        }
+        if (action === 'edit-api-profile') {
+            const profileId = String(target.dataset.profileId || '');
+            const profile = (getSettings().apiProfiles || []).find(item => item.id === profileId);
+            if (!profile) {
+                notify('这个 API 方案好像已经不在啦～', 'error');
+                return;
+            }
+            apiFormDraft = {
+                profileId: profile.id,
+                profileName: profile.name || '',
+                customApiUrl: profile.url || '',
+                customApiCredential: '',
+                customApiModel: profile.model || '',
+                customApiTransport: profile.transport || 'proxy',
+            };
+            skipApiDraftCapture = true;
+            openSettingsGroups.add('connection');
+            openSettingsSubgroups.add('connection-custom');
+            render();
+            window.setTimeout(() => {
+                const group = root.querySelector('.wb-settings-group[data-settings-group="connection"]');
+                const subgroup = root.querySelector('.wb-settings-subgroup[data-settings-subgroup="connection-custom"]');
+                if (group) group.open = true;
+                if (subgroup) subgroup.open = true;
+                root.querySelector('[data-wb-form="api"] [name="profileName"]')?.focus();
+            }, 0);
+            return;
+        }
+        if (action === 'test-api-profile') {
+            await invokeAction('test-api-profile', { profileId: target.dataset.profileId || '' });
+            render();
+            return;
+        }
+        if (action === 'pull-api-profile-models') {
+            await invokeAction('pull-api-profile-models', { profileId: target.dataset.profileId || '' });
+            render();
+            return;
+        }
+        if (action === 'duplicate-api-profile') {
+            await invokeAction('duplicate-api-profile', { profileId: target.dataset.profileId || '' });
+            openSettingsSubgroups.add('connection-profiles');
+            render();
+            return;
+        }
+        if (action === 'delete-api-profile') {
+            const settings = getSettings();
+            const profile = (settings.apiProfiles || []).find(item => item.id === String(target.dataset.profileId || ''));
+            const confirmed = globalThis.confirm?.(`(・_・;)  要删掉 API 方案“${profile?.name || '这个方案'}”吗？\n使用它的模块会自动退回“跟随默认”。`);
+            if (confirmed === false) return;
+            await invokeAction('delete-api-profile', { profileId: target.dataset.profileId || '' });
+            render();
+            return;
+        }
         if (action === 'test-api') {
             const form = target.closest('[data-wb-form="api"]');
-            if (form) {
-                if (!form.reportValidity()) return;
-                const data = readApiForm(form);
-                const completed = await invokeAction('update-settings', apiSettingsFromDraft(data));
-                if (!completed) return;
-                forgetApiKeyDraft(data);
+            if (!form) return;
+            const urlField = form.elements?.customApiUrl;
+            const modelField = form.elements?.customApiModel;
+            if (urlField && !urlField.checkValidity()) {
+                urlField.reportValidity();
+                return;
             }
-            await invokeAction('test-api');
+            if (modelField && !String(modelField.value || '').trim()) {
+                modelField.focus();
+                notify('先选个模型再测试吧～', 'error');
+                return;
+            }
+            const data = readApiForm(form);
+            let request;
+            try {
+                request = apiRequestFromDraft(data, { requireModel: true });
+            } catch (error) {
+                notify(String(error?.message || error), 'error');
+                return;
+            }
+            await invokeAction('test-api-draft', request);
             render();
             return;
         }
         if (action === 'pull-api-models') {
             const form = target.closest('[data-wb-form="api"]');
-            if (form) {
-                // 拉模型列表只需要地址 + Key；模型名本来就是要靠这一步获取，不能反过来要求先填模型。
-                const urlField = form.elements?.customApiUrl;
-                const keyField = form.elements?.customApiCredential;
-                if (urlField && !urlField.checkValidity()) {
-                    urlField.reportValidity();
-                    return;
-                }
-                const data = readApiForm(form);
-                if (!String(data.customApiCredential || '').trim() && !getSettings().customApiKey) {
-                    notify('请先填写独立 API Key，再拉取模型列表。', 'error');
-                    keyField?.focus();
-                    return;
-                }
-                const completed = await invokeAction('update-settings', apiSettingsFromDraft(data));
-                if (!completed) return;
-                forgetApiKeyDraft(data);
+            if (!form) return;
+            // 拉模型只读取当前草稿，不再偷偷改默认独立接口。编辑已保存方案时，
+            // Key 留空会安全沿用该方案自己的 Key，而不是串到默认配置。
+            const urlField = form.elements?.customApiUrl;
+            const keyField = form.elements?.customApiCredential;
+            if (urlField && !urlField.checkValidity()) {
+                urlField.reportValidity();
+                return;
             }
-            await invokeAction('pull-api-models');
+            const data = readApiForm(form);
+            let request;
+            try {
+                request = apiRequestFromDraft(data, { requireModel: false });
+            } catch (error) {
+                notify(String(error?.message || error), 'error');
+                keyField?.focus();
+                return;
+            }
+            await invokeAction('pull-api-draft-models', request);
             render();
             return;
         }
@@ -3098,6 +3767,8 @@ export function createWorldBackstageUI({
                 customApiCredential: '',
                 customApiModel: '',
                 customApiTransport: getSettings().customApiTransport,
+                profileName: '',
+                profileId: '',
             };
             skipApiDraftCapture = true;
             render();
@@ -3124,6 +3795,36 @@ export function createWorldBackstageUI({
         const apiForm = event.target.closest?.('[data-wb-form="api"]');
         if (apiForm) {
             readApiForm(apiForm);
+            return;
+        }
+
+        if (event.target.matches?.('[data-wb-worldbook-entry-id]')) {
+            const uid = String(event.target.dataset.wbWorldbookEntryId || '');
+            const next = new Set(worldbookSelectedIds);
+            if (event.target.checked) next.add(uid);
+            else next.delete(uid);
+            worldbookSelectedIds = next;
+            render();
+            return;
+        }
+        const worldbookFilter = event.target.dataset?.wbWorldbookFilter;
+        if (worldbookFilter === 'people' || worldbookFilter === 'enabled') {
+            if (worldbookFilter === 'people') worldbookOnlyPeople = Boolean(event.target.checked);
+            if (worldbookFilter === 'enabled') worldbookOnlyEnabled = Boolean(event.target.checked);
+            render();
+            return;
+        }
+
+        const apiRouteKey = event.target.dataset?.wbApiRoute;
+        if (apiRouteKey && ['simulation', 'observation', 'history', 'opinion'].includes(apiRouteKey)) {
+            const settings = getSettings();
+            const routes = {
+                ...(settings.apiModuleRoutes || {}),
+                [apiRouteKey]: String(event.target.value || 'default'),
+            };
+            await invokeAction('update-settings', { apiModuleRoutes: routes });
+            notify('这块的 API 路线记好啦～', 'success');
+            render();
             return;
         }
 
@@ -3171,6 +3872,12 @@ export function createWorldBackstageUI({
             return;
         }
 
+        if (event.target.matches?.('[data-wb-worldbook-search]')) {
+            worldbookQuery = String(event.target.value || '').slice(0, 120);
+            window.clearTimeout(worldbookSearchTimer);
+            worldbookSearchTimer = window.setTimeout(render, 100);
+            return;
+        }
         if (!event.target.matches?.('[data-wb-memory-search]')) return;
         memoryQuery = String(event.target.value || '').slice(0, 80);
         memoryVisibleCount = 12;
@@ -3194,7 +3901,7 @@ export function createWorldBackstageUI({
             const completed = await invokeAction('update-settings', apiSettingsFromDraft(data));
             if (completed) {
                 forgetApiKeyDraft(data);
-                notify('独立接口设置已保存，旧值不会再自动填回。', 'success');
+                notify('独立接口存好啦～旧 Key 还是不会偷偷回填哦。', 'success');
             }
         }
         if (form.dataset.wbForm === 'world') {
@@ -3239,6 +3946,7 @@ export function createWorldBackstageUI({
         if (form.dataset.wbForm === 'person') {
             const completed = await invokeAction('save-manual-person', {
                 id: data.id || '',
+                originalName: data.originalName || '',
                 name: data.name || '',
                 location: data.location || '',
                 action: data.action || '',
@@ -3246,6 +3954,8 @@ export function createWorldBackstageUI({
                 longTermGoal: data.longTermGoal || '',
                 identityAnchor: data.identityAnchor || '',
                 personalityAnchor: data.personalityAnchor || '',
+                appearanceProfile: data.appearanceProfile || '',
+                backgroundProfile: data.backgroundProfile || '',
                 speakingStyle: data.speakingStyle || '',
                 behaviorBoundaries: data.behaviorBoundaries || '',
                 knowledge: data.knowledge || 'backstage',
@@ -3257,10 +3967,11 @@ export function createWorldBackstageUI({
         }
         if (form.dataset.wbForm === 'worldbook') {
             const formData = new FormData(form);
-            await invokeAction('import-worldbook-people', {
+            const completed = await invokeAction('import-worldbook-people', {
                 bookName: String(formData.get('bookName') || ''),
-                entryIds: formData.getAll('entryIds').map(String),
+                entryIds: [...worldbookSelectedIds],
             });
+            if (completed) worldbookSelectedIds = new Set();
         }
         render();
     });
@@ -3299,7 +4010,12 @@ export function createWorldBackstageUI({
         const position = getSettings().orbPosition;
         if (position) positionOrbElements(position.x, position.y);
     };
+    const selfHealTimer = window.setInterval(ensureMounted, 1800);
+    const onPageVisible = () => ensureMounted();
     document.addEventListener('keydown', onKeydown);
+    document.addEventListener('visibilitychange', onPageVisible);
+    window.addEventListener('focus', onPageVisible);
+    window.addEventListener('pageshow', onPageVisible);
     window.addEventListener('resize', onResize);
     window.visualViewport?.addEventListener('resize', onResize);
     window.visualViewport?.addEventListener('scroll', onResize);
@@ -3307,6 +4023,7 @@ export function createWorldBackstageUI({
     render();
     return {
         render,
+        ensureMounted,
         notify,
         setBusy,
         open,
@@ -3315,7 +4032,11 @@ export function createWorldBackstageUI({
             window.clearTimeout(toastTimer);
             window.clearTimeout(memorySearchTimer);
             window.clearTimeout(closeTimer);
+            window.clearInterval(selfHealTimer);
             document.removeEventListener('keydown', onKeydown);
+            document.removeEventListener('visibilitychange', onPageVisible);
+            window.removeEventListener('focus', onPageVisible);
+            window.removeEventListener('pageshow', onPageVisible);
             window.removeEventListener('resize', onResize);
             window.visualViewport?.removeEventListener('resize', onResize);
             window.visualViewport?.removeEventListener('scroll', onResize);
